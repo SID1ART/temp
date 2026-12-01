@@ -58,9 +58,45 @@ def test_out_of_order_frames_are_sorted(cfg, conn, make_frame):
 
     report = ingest_frames([later, earlier], conn, cfg, engine=FakeEngine())
 
-    assert report.reordered == 2
+    assert report.reordered == 1
     rows = fetch_window(conn, limit=10)
     assert [row["frame_id"] for row in rows] == [1, 2]
+
+
+def test_reordered_counts_arrivals_not_positional_shift(cfg, conn, make_frame):
+    first = make_frame(frame_id=1, ts="2026-12-02T00:00:00+00:00")
+    third = make_frame(frame_id=3, ts="2026-12-02T00:00:10+00:00")
+    second = make_frame(frame_id=2, ts="2026-12-02T00:00:05+00:00")
+
+    report = ingest_frames([first, third, second], conn, cfg, engine=FakeEngine())
+
+    assert report.reordered == 1
+    rows = fetch_window(conn, limit=10)
+    assert [row["frame_id"] for row in rows] == [1, 2, 3]
+
+
+def test_sorted_input_reports_zero_reordered(cfg, conn, make_frame):
+    frames = [
+        make_frame(frame_id=index, ts=f"2026-12-02T00:00:0{index}+00:00")
+        for index in range(3)
+    ]
+    report = ingest_frames(frames, conn, cfg, engine=FakeEngine())
+    assert report.reordered == 0
+
+
+def test_duplicate_at_the_end_is_not_counted_as_reordered(cfg, conn, make_frame):
+    first = make_frame(frame_id=1, ts="2026-12-02T00:00:00+00:00")
+    later = make_frame(frame_id=2, ts="2026-12-02T00:00:05+00:00")
+
+    report = ingest_frames([first, later, first], conn, cfg, engine=FakeEngine())
+
+    assert report.reordered == 0
+    assert report.duplicates_skipped == 1
+
+
+def test_patrol_reports_one_reordered_frame(cfg, conn):
+    report = ingest_frames(generate_patrol(cfg), conn, cfg, engine=FakeEngine())
+    assert report.reordered == 1
 
 
 def test_duplicate_frame_ids_are_skipped_once(cfg, conn, make_frame):

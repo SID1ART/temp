@@ -128,6 +128,29 @@ def segment_visits(
     return sorted(closed, key=lambda visit: (visit.start_ts, visit.signature))
 
 
+def _count_out_of_order(frames: Iterable[FrameRecord]) -> int:
+    """Count first-occurrence arrivals that arrive after a later frame.
+
+    Comparing positions against the sorted list would report every element
+    shifted by one when a single early frame (e.g. a duplicate appended at the
+    end) moves. This counts actual inversion arrivals instead, and ignores
+    duplicate ids because ``duplicates_skipped`` already owns those.
+    """
+    seen_ids: set[int] = set()
+    high_water: tuple[datetime, int] | None = None
+    count = 0
+    for frame in frames:
+        if frame.frame_id in seen_ids:
+            continue
+        seen_ids.add(frame.frame_id)
+        key = (frame.timestamp, frame.frame_id)
+        if high_water is not None and key < high_water:
+            count += 1
+        else:
+            high_water = key
+    return count
+
+
 def ingest_frames(
     frames: Iterable[FrameRecord],
     conn,
@@ -143,9 +166,7 @@ def ingest_frames(
     report.frames_read = len(incoming)
 
     ordered = sorted(incoming, key=lambda item: (item.timestamp, item.frame_id))
-    report.reordered = sum(
-        1 for before, after in zip(incoming, ordered, strict=True) if before is not after
-    )
+    report.reordered = _count_out_of_order(incoming)
 
     seen: set[int] = set()
     unique: list[FrameRecord] = []
