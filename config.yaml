@@ -5,25 +5,19 @@
 schema_version: 1
 
 simulator:
-  preset: patrol                 # patrol | health
   seed: 7
   start: "2026-12-01T23:50:00Z"  # patrol clock start (patrols cross midnight)
-  duration_min: 15
+  duration_min: 25
   frame_interval_s: 5
   zones: [main_gate, garage, driveway, perimeter_fence, dock]
   confidence: {default: 0.92, low: 0.40}
+  battery: {start_pct: 100, end_pct: 16}
   anomalies:
     out_of_order: true
     duplicate: true
     empty_every_n: 23
-  health:                        # used by the "health" preset only
-    duration_min: 8
-    battery_start_pct: 22
-    battery_end_pct: 8
-    altitude_spike_m: 62
-    altitude_spike_at_s: 120
-    gap_seconds: 40
-    gap_at_s: 300
+    altitude_spike: {at_s: 960, altitude_m: 62, frames: 1}
+    telemetry_gap: {at_s: 1260, seconds: 40}
 
 rules:
   min_confidence: 0.60

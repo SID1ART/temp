@@ -339,7 +339,7 @@ thresholds and windows live in config.yaml, never in code.
 | Repeat visitors | vehicle_reentry | same vehicle signature returns after an absence | "Blue Ford F150 re-entered via main gate, 00:09." |
 | Drone health | low_battery | battery below 20% WARNING, below 10% CRITICAL | "Battery 18%, return to dock." |
 | Safe flight | altitude_out_of_range | altitude outside the 25-45 m band | "Altitude 62 m outside 25-45 m band." |
-| Data loss | telemetry_gap | no telemetry for more than 40 s | "No telemetry for 40 s." |
+| Data loss | telemetry_gap | no telemetry for more than 40 s | "No telemetry for 45 s." |
 
 ### 19.2 Ownership
 
@@ -400,10 +400,13 @@ One patrol run must script all of the following:
 - a person briefly entering the dock around 00:12 (triggers
   restricted_zone_entry);
 - battery dropping below 20% near the end of the patrol (low_battery
-  WARNING);
+  WARNING), crossing the threshold at about 00:13:48;
 - one frame with an altitude spike outside the flight band
   (altitude_out_of_range);
-- a telemetry gap of about 40 s (telemetry_gap).
+- a telemetry gap of 40 s (telemetry_gap). Because frames are 5 s apart, the
+  rule observes it as a 45 s interval, so the alert reads
+  "No telemetry for 45 s."; the rule fires only when the interval is
+  strictly greater than max_gap_seconds.
 
 The two optional rules (vehicle_blocking_gate, group_of_people_night) stay
 disabled.

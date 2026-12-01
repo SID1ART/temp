@@ -153,44 +153,61 @@ class ConfidenceConfig(_Base):
         return self
 
 
+class BatteryCurveConfig(_Base):
+    start_pct: float = Field(default=100, ge=0, le=100)
+    end_pct: float = Field(default=16, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _declines(self) -> BatteryCurveConfig:
+        if self.end_pct >= self.start_pct:
+            raise ValueError("simulator.battery.end_pct must be below start_pct")
+        return self
+
+
+class AltitudeSpikeConfig(_Base):
+    at_s: float = Field(default=960, ge=0)
+    altitude_m: float = Field(default=62, gt=0)
+    frames: int = Field(default=1, ge=1)
+
+
+class TelemetryGapSimConfig(_Base):
+    at_s: float = Field(default=1260, ge=0)
+    seconds: float = Field(default=40, ge=0)
+
+
 class AnomaliesConfig(_Base):
     out_of_order: bool = True
     duplicate: bool = True
     empty_every_n: int = Field(default=23, ge=0)
-
-
-class HealthSimConfig(_Base):
-    duration_min: float = Field(default=8, gt=0)
-    battery_start_pct: float = Field(default=22, ge=0, le=100)
-    battery_end_pct: float = Field(default=8, ge=0, le=100)
-    altitude_spike_m: float = Field(default=62, gt=0)
-    altitude_spike_at_s: float = Field(default=120, ge=0)
-    gap_seconds: float = Field(default=40, ge=0)
-    gap_at_s: float = Field(default=300, ge=0)
-
-    @model_validator(mode="after")
-    def _battery_declines(self) -> HealthSimConfig:
-        if self.battery_end_pct >= self.battery_start_pct:
-            raise ValueError("simulator.health.battery_end_pct must be below battery_start_pct")
-        return self
+    altitude_spike: AltitudeSpikeConfig = Field(default_factory=AltitudeSpikeConfig)
+    telemetry_gap: TelemetryGapSimConfig = Field(default_factory=TelemetryGapSimConfig)
 
 
 class SimulatorConfig(_Base):
-    preset: Literal["patrol", "health"] = "patrol"
     seed: int = 7
     start: UtcDatetime
-    duration_min: float = Field(default=15, gt=0)
+    duration_min: float = Field(default=25, gt=0)
     frame_interval_s: float = Field(default=5, gt=0)
     zones: list[str] = Field(min_length=1)
     confidence: ConfidenceConfig = Field(default_factory=ConfidenceConfig)
+    battery: BatteryCurveConfig = Field(default_factory=BatteryCurveConfig)
     anomalies: AnomaliesConfig = Field(default_factory=AnomaliesConfig)
-    health: HealthSimConfig = Field(default_factory=HealthSimConfig)
 
     @model_validator(mode="after")
     def _zones_unique(self) -> SimulatorConfig:
         normalised = [zone.strip().lower().replace(" ", "_") for zone in self.zones]
         if len(set(normalised)) != len(normalised):
             raise ValueError("simulator.zones must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def _anomalies_inside_run(self) -> SimulatorConfig:
+        run_seconds = self.duration_min * 60
+        gap_end = self.anomalies.telemetry_gap.at_s + self.anomalies.telemetry_gap.seconds
+        if gap_end >= run_seconds:
+            raise ValueError("simulator.anomalies.telemetry_gap must end inside the patrol")
+        if self.anomalies.altitude_spike.at_s >= run_seconds:
+            raise ValueError("simulator.anomalies.altitude_spike must fall inside the patrol")
         return self
 
 
