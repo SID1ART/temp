@@ -223,7 +223,7 @@ CLI that names the active embedder and vector backend instead of pretending.
   test-only, explicitly non-semantic), `build_embedder`, `index_pending`,
   `describe`.
 - `src/drone_agent/summarizer.py` — `build_summaries`, `write_summaries`,
-  `video_summary`, `patrol_bounds`.
+  `video_summary`, `patrol_bounds`, `count_by_level`, `format_level_counts`.
 - `src/drone_agent/agent/__init__.py`, `agent/agent.py`, `agent/tools.py` —
   `build_model`, `create_analyst_agent`, `ask`, `LLMNotConfigured`,
   `SYSTEM_PROMPT`, `build_tools`, `TOOL_NAMES`.
@@ -246,10 +246,12 @@ CLI that names the active embedder and vector backend instead of pretending.
   `AgentConfig` (`max_limit`, `context_seconds`).
 - `src/drone_agent/cli.py` — `ingest` prints the backend banner and indexes
   vectors; `search` gained `--semantic` / `--hybrid` / `--zone` / `--from` /
-  `--to`; `summary` replaced the Phase 4 stub; `agent` replaced the Phase 3
-  stub and gained `--show-tools`; `demo` gained `--scenario search-agent`.
+  `--to`; `summary` replaced the Phase 4 stub and prints the per-level row
+  breakdown; `agent` replaced the Phase 3 stub and gained `--show-tools`;
+  `demo` gained `--scenario search-agent`.
 - `src/drone_agent/demo.py` — `run_search_agent_demo`, summaries written by the
-  pipeline demo, reset clears and rebuilds the derived tables.
+  pipeline demo with the per-level row breakdown, reset clears and rebuilds the
+  derived tables.
 - `config.yaml` — `vector.candidate_multiplier`, `agent.max_limit`,
   `agent.context_seconds`.
 - `pyproject.toml` — `langchain-openai` added to the `agent` extra.
@@ -289,10 +291,11 @@ CLI that names the active embedder and vector backend instead of pretending.
   **1 reordered**, 3 health alerts, **293 vectors indexed**.
 - Backend banner — `Embedder: sentence-transformers/all-MiniLM-L6-v2
   (semantic) | Vector backend: sqlite_vec`.
-- `summary --write` — 53 rows written (25 interval + 25 rolling + 1 final +
-  rolling/interval overlap); one sentence: "The 25-minute patrol logged 293
-  frames and 3 alerts, the most severe being altitude_out_of_range WARNING at
-  00:06."
+- `summary --write` — 53 rows written (26 interval + 26 rolling + 1 final);
+  one sentence: "The 25-minute patrol logged 293 frames and 3 alerts, the most
+  severe being altitude_out_of_range WARNING at 00:06."
+  The CLI prints the breakdown (`53 summary row(s): 26 interval, 26 rolling,
+  1 final`) so the count explains itself on screen.
 - `search --semantic "blue pickup truck"` — the blue F150 frames, similarity
   0.53-0.55.
 - `search --hybrid "person near the dock"` — the dock person frames.
@@ -323,6 +326,22 @@ CLI that names the active embedder and vector backend instead of pretending.
   exact multiples of `summaries.interval_seconds`, rolling windows are
   `summaries.rolling_seconds` wide, and the first rolling window is clipped to
   the patrol start. Re-running produces identical rows.
+- The summary row count is `2 * N + 1`, where
+  `N = floor((last_frame - patrol_start) / interval) + 1` is the number of
+  interval boundaries in `[patrol_start, last_frame]`. The shipped patrol runs
+  from 23:50:00 to 00:15:00, so `N = 26` and `summary --write` writes **53**
+  rows: 26 interval, 26 rolling and 1 final. The final boundary is kept even
+  though its window is partial — the bucket `[00:15, 00:16)` holds the last
+  frame of the patrol, and dropping it would leave that frame in no interval
+  summary, so the interval rows would account for 292 of 293 frames.
+- The rows do not overlap. `summaries` is keyed on
+  `(start_ts, end_ts, level)`, and only the first rolling window shares its
+  bounds with the first interval window (the rolling window is clipped to the
+  patrol start); the `level` keeps those two rows apart.
+- `end_ts` means one thing per kind of row: for `interval` and `rolling` it is
+  the exclusive upper bound on the boundary grid (the last rolling window ends
+  at 00:16:00, one interval after the last frame), and for `final` it is the
+  last observed timestamp (00:15:00), which is the end of the patrol itself.
 - `summaries` rows are upserted on `(start_ts, end_ts, level)`, so a rebuild
   replaces rather than duplicates.
 - The LLM-polished summary receives the deterministic sentence as its only
@@ -346,6 +365,71 @@ CLI that names the active embedder and vector backend instead of pretending.
   `rules.py` is green and the data has been re-ingested.
 - `docs/DEMO_SCRIPT.md` has the literal commands and expected lines for
   videos 1 and 3, with videos 2 and 4 marked as later-phase placeholders.
+
+### Phase 2 follow-up (commit 2e) — the summary row count
+
+**Problem:** the Phase 2 entry above reported the row count as "53 rows
+written (25 interval + 25 rolling + 1 final + rolling/interval overlap)". Both
+the per-level counts and the explanation were wrong.
+
+**What the database actually holds** (checked against `data/drone.db`): 293
+telemetry rows from 23:50:00 to 00:15:00, and 53 summary rows — **26
+interval, 26 rolling, 1 final**. The count of 51 comes from counting only the
+25 complete minute buckets (23:50-00:14) and forgetting the partial tail
+minute `[00:15, 00:16)`, which holds the last frame of the patrol.
+
+**Why the count is 26 and not 25:** `build_summaries` emits an interval bucket
+whenever the bucket *start* is at or before the last frame, and the rolling
+level uses the same rule on the window *start*, so both levels land on the
+same number of boundaries. With `N = floor((last - start) / interval) + 1 = 26`
+boundaries the total is `2 * N + 1 = 53`. The last boundary is kept on
+purpose: dropping it would leave the frame at 00:15:00 in no interval summary,
+so the interval rows would account for 292 of 293 frames.
+
+**The rows do not overlap.** `summaries` is keyed on
+`(start_ts, end_ts, level)`. Exactly one pair of rows shares its window
+bounds — the first rolling window `[23:50, 23:51)` equals the first interval
+window `[23:50, 23:51)` because the rolling window is clipped to the patrol
+start — and the `level` keeps those two rows apart. No third row is created by
+an "overlap".
+
+**Changed**
+
+- `src/drone_agent/summarizer.py` — the module docstring now states the
+  counting rule (`2 * N + 1`), why the final partial boundary is kept, and the
+  per-level meaning of `end_ts` (exclusive boundary for `interval`/`rolling`,
+  last observed timestamp for `final`). Added `count_by_level` and
+  `format_level_counts`.
+- `src/drone_agent/cli.py` — `summary` prints the per-level breakdown
+  (`53 summary row(s): 26 interval, 26 rolling, 1 final`); a filtered view
+  shows only the levels it contains (`1 summary row(s): 1 final`).
+- `src/drone_agent/demo.py` — both demo scenarios print the same breakdown.
+- `tests/test_summarizer.py` — two regression tests: a partial final interval
+  whose tail frames are kept and counted, and the shipped patrol producing
+  exactly 26 + 26 + 1 = 53 rows with every telemetry frame accounted for.
+- `docs/AI_USAGE_LOG.md` — this entry replaces the incorrect counts.
+
+**Commands run**
+
+```text
+.venv/Scripts/python -m pytest tests/test_summarizer.py -q
+.venv/Scripts/python -m pytest -m "not rules_core" -q
+.venv/Scripts/python -m pytest -m rules_core -q
+.venv/Scripts/python -m ruff check src tests
+.venv/Scripts/python -m drone_agent summary --write
+.venv/Scripts/python -m drone_agent demo --scenario pipeline --fast
+```
+
+**Results**
+
+- `pytest tests/test_summarizer.py` — **10 passed**.
+- `pytest -m "not rules_core"` — **164 passed, 2 skipped, 14 deselected**.
+- `pytest -m rules_core` — **14 failed, 0 errors**, every one still a
+  `NotImplementedError` from an author-owned stub.
+- `ruff check src tests` — all checks passed.
+- `summary --write` — `53 summary row(s): 26 interval, 26 rolling, 1 final`.
+- `demo --scenario pipeline --fast` — `wrote 53 summary row(s): 26 interval,
+  26 rolling, 1 final`.
 
 ### What I changed, decided and why
 

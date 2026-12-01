@@ -44,7 +44,7 @@ from .search import (
     visit_count,
 )
 from .simulator import generate_patrol
-from .summarizer import build_summaries, video_summary, write_summaries
+from .summarizer import build_summaries, format_level_counts, video_summary, write_summaries
 
 app = typer.Typer(
     add_completion=False,
@@ -490,9 +490,11 @@ def summary(
             row.text,
         )
     console.print(table)
-    console.print(f"[dim]{len(rows)} summary row(s)[/dim]")
+    breakdown = format_level_counts(rows)
+    suffix = f": {breakdown}" if breakdown else ""
+    console.print(f"[dim]{len(rows)} summary row(s){suffix}[/dim]")
     if write:
-        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        console.print(f"[dim]wrote {written} summary row(s){suffix}[/dim]")
     console.print(f"[bold]One sentence:[/bold] {one_sentence}")
 
 

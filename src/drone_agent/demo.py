@@ -34,7 +34,12 @@ from .ingest import RULES_NOT_IMPLEMENTED, ingest_frames
 from .models import human_zone
 from .search import by_object_text, hybrid, vector
 from .simulator import generate_patrol
-from .summarizer import build_summaries, video_summary, write_summaries
+from .summarizer import (
+    build_summaries,
+    format_level_counts,
+    video_summary,
+    write_summaries,
+)
 
 try:
     from .agent import LLMNotConfigured, ask
@@ -199,8 +204,11 @@ def run_pipeline(cfg: AppConfig, console: Console, *, pause_seconds: float = 0.0
 
         _banner(console, 5, 5, "Summary")
         console.print(_summary_table(conn, report))
-        written = write_summaries(conn, build_summaries(conn, cfg))
-        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        summary_rows = build_summaries(conn, cfg)
+        written = write_summaries(conn, summary_rows)
+        breakdown = format_level_counts(summary_rows)
+        suffix = f": {breakdown}" if breakdown else ""
+        console.print(f"[dim]wrote {written} summary row(s){suffix}[/dim]")
         console.print(f"[bold]One sentence:[/bold] {video_summary(conn, cfg)}")
         counts = {
             "frames": count_rows(conn, "frames"),
@@ -314,7 +322,9 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
                 f"{row.level:<9} {row.text}",
                 highlight=False,
             )
-        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        breakdown = format_level_counts(rows)
+        suffix = f": {breakdown}" if breakdown else ""
+        console.print(f"[dim]wrote {written} summary row(s){suffix}[/dim]")
         console.print(f"[bold]One sentence:[/bold] {video_summary(conn, cfg)}")
         counts = {
             "frames": count_rows(conn, "frames"),
