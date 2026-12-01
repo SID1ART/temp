@@ -126,8 +126,8 @@ def test_invalid_attribute_name_is_rejected(patrol_db):
         by_object(patrol_db, "truck", attributes={"color'); DROP TABLE frames;--": "blue"})
 
 
-def test_vector_and_hybrid_report_phase_two(patrol_db):
-    with pytest.raises(NotImplementedError):
-        vector(patrol_db, "person at the gate")
-    with pytest.raises(NotImplementedError):
-        hybrid(patrol_db, "person at the gate")
+def test_vector_and_hybrid_reject_an_empty_embedding(patrol_db):
+    with pytest.raises(ValueError):
+        vector(patrol_db, [])
+    with pytest.raises(ValueError):
+        hybrid(patrol_db, "person at the gate", [])

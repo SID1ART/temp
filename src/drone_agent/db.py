@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from array import array
+import struct
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +50,8 @@ __all__ = [
     "upsert_vectors",
     "clear_vectors",
     "count_vectors",
+    "pack_vector",
+    "unpack_vector",
 ]
 
 SCHEMA_VERSION = 2
@@ -455,9 +457,18 @@ def sqlite_vec_version(conn: sqlite3.Connection) -> str | None:
 
 
 def _vector_json(vector: bytes) -> str:
-    values = array("f")
-    values.frombytes(vector)
-    return json.dumps(values.tolist())
+    return json.dumps(unpack_vector(vector))
+
+
+def pack_vector(values: Sequence[float]) -> bytes:
+    """Pack floats into little-endian float32 bytes for portable storage."""
+    return struct.pack(f"<{len(values)}f", *(float(value) for value in values))
+
+
+def unpack_vector(blob: bytes) -> list[float]:
+    """Inverse of :func:`pack_vector`."""
+    count = len(blob) // 4
+    return list(struct.unpack(f"<{count}f", blob[: count * 4]))
 
 
 def ensure_vector_index(conn: sqlite3.Connection, dim: int, backend: str) -> int:

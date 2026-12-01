@@ -24,13 +24,24 @@ from . import demo as demo_module
 from .config import AppConfig, ConfigError, load_config, parse_time_window
 from .db import (
     connect,
+    detect_vector_backend,
     fetch_alerts,
     get_meta,
     init_db,
 )
+from .embeddings import build_embedder, describe, index_pending
 from .ingest import ingest_frames, read_frames
 from .models import FrameResult, human_zone
-from .search import by_object_text, by_time, by_zone, fts, list_visits, visit_count
+from .search import (
+    by_object_text,
+    by_time,
+    by_zone,
+    fts,
+    hybrid,
+    list_visits,
+    vector,
+    visit_count,
+)
 from .simulator import generate_patrol
 
 app = typer.Typer(
@@ -78,9 +89,20 @@ def _print_frames(rows: list[FrameResult]) -> None:
     if not rows:
         console.print("[dim]no matching frames[/dim]")
         return
-    table = _table("time", "zone", "caption")
+    scored = any(row.score is not None for row in rows)
+    table = _table("time", "zone", "score", "caption") if scored else _table(
+        "time", "zone", "caption"
+    )
     for row in rows:
-        table.add_row(row.timestamp.strftime("%H:%M:%S"), human_zone(row.zone), row.caption)
+        score = f"{row.score:.3f}" if row.score is not None else ""
+        if scored:
+            table.add_row(
+                row.timestamp.strftime("%H:%M:%S"), human_zone(row.zone), score, row.caption
+            )
+        else:
+            table.add_row(
+                row.timestamp.strftime("%H:%M:%S"), human_zone(row.zone), row.caption
+            )
     console.print(table)
     console.print(f"[dim]{len(rows)} frame(s)[/dim]")
 
@@ -166,6 +188,9 @@ def ingest(
     conn = _open_db(cfg)
     try:
         report = ingest_frames(frames, conn, cfg, strict_rules=strict_rules)
+        embedder = build_embedder(cfg)
+        backend = detect_vector_backend(conn, cfg.vector.backend)
+        indexed = index_pending(conn, cfg, embedder, backend)
     finally:
         conn.close()
 
@@ -177,7 +202,9 @@ def ingest(
     table.add_row("detections inserted", str(report.detections_inserted))
     table.add_row("visits recorded", str(report.visits_recorded))
     table.add_row("alerts", str(len(report.alerts)))
+    table.add_row("vectors indexed", str(indexed))
     console.print(table)
+    console.print(describe(cfg, embedder, backend))
 
     demo_module.warn_if_rules_unimplemented(report, console)
 
@@ -241,15 +268,72 @@ def query(
 
 @app.command()
 def search(
-    text: str = typer.Argument(..., help="Full-text query over frame captions."),
+    text: str = typer.Argument(..., help="Search text over frame captions."),
     limit: int = typer.Option(20, "--limit", help="Maximum rows."),
+    semantic: bool = typer.Option(
+        False, "--semantic", help="Vector search using the configured embedder."
+    ),
+    hybrid_mode: bool = typer.Option(
+        False, "--hybrid", help="Fuse full-text and vector results with rank fusion."
+    ),
+    zone: str | None = typer.Option(None, "--zone", help="Drone zone, e.g. dock."),
+    from_: str | None = typer.Option(None, "--from", help="ISO-8601 timestamp or HH:MM."),
+    to: str | None = typer.Option(None, "--to", help="ISO-8601 timestamp or HH:MM."),
+    on_date: str | None = typer.Option(
+        None, "--date", help="Anchor time-only --from/--to to this YYYY-MM-DD."
+    ),
     config: Path | None = ConfigOption,
 ) -> None:
-    """Full-text search over captions."""
+    """Full-text search, optionally semantic or hybrid."""
+    if semantic and hybrid_mode:
+        console.print("[red]choose either --semantic or --hybrid, not both[/red]")
+        raise typer.Exit(2)
+
     cfg = _cfg(config)
     conn = _open_db(cfg)
     try:
-        rows = fts(conn, text, limit=limit)
+        if semantic or hybrid_mode:
+            anchor = date_type.fromisoformat(on_date) if on_date else None
+            try:
+                start, end = parse_time_window(
+                    from_, to, patrol_start=_patrol_start(cfg, conn), on_date=anchor
+                )
+            except (ConfigError, ValueError) as exc:
+                console.print(f"[red]invalid time window:[/red] {exc}")
+                raise typer.Exit(2) from exc
+
+            embedder = build_embedder(cfg)
+            backend = detect_vector_backend(conn, cfg.vector.backend)
+            index_pending(conn, cfg, embedder, backend)
+            console.print(f"[dim]{describe(cfg, embedder, backend)}[/dim]")
+            embedding = embedder.encode([text])[0]
+            if hybrid_mode:
+                rows = hybrid(
+                    conn,
+                    text,
+                    embedding,
+                    k=limit,
+                    start=start,
+                    end=end,
+                    zone=zone,
+                    backend=backend,
+                    model=embedder.model_name,
+                    candidate_multiplier=cfg.vector.candidate_multiplier,
+                )
+            else:
+                rows = vector(
+                    conn,
+                    embedding,
+                    k=limit,
+                    start=start,
+                    end=end,
+                    zone=zone,
+                    backend=backend,
+                    model=embedder.model_name,
+                    candidate_multiplier=cfg.vector.candidate_multiplier,
+                )
+        else:
+            rows = fts(conn, text, limit=limit)
     finally:
         conn.close()
     _print_frames(rows)

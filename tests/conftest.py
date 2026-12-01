@@ -52,6 +52,8 @@ def cli_config(config_path: Path, tmp_path: Path) -> Path:
         "log": str(data_dir / "events.log"),
         "output": str(data_dir / "output"),
     }
+    # Tests are offline: use the deterministic hashing embedder, never MiniLM.
+    raw.setdefault("embeddings", {})["backend"] = "hashing"
     target = tmp_path / "config.yaml"
     target.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     return target

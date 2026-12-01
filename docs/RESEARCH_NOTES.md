@@ -39,3 +39,12 @@ which are covered by the project's own tests.
 | Package | Version |
 |---|---|
 | sqlite-vec | 0.1.9 |
+| sentence-transformers | 5.7.0 |
+| torch | 2.15.0 |
+| transformers | 5.24.1 |
+| numpy | 2.5.5 |
+| langchain | 1.5.2 |
+| langchain-core | 1.8.5 |
+| langchain-openai | 1.8.5 |
+| langgraph | 1.2.24 |
+| openai (transitive, used by langchain-openai) | 3.61.0 |
