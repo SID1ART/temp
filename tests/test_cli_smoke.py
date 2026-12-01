@@ -6,6 +6,7 @@ import yaml
 from typer.testing import CliRunner
 
 from drone_agent.cli import app
+from drone_agent.db import connect, count_rows, init_db
 
 runner = CliRunner()
 
@@ -75,11 +76,42 @@ def test_demo_pipeline_fast_runs_all_five_steps(cli_config):
     assert "detection rules not implemented" in result.output
 
 
+def test_demo_search_agent_scenario_runs_offline(cli_config):
+    out_json = cli_config.parent / "patrol.json"
+    _invoke(cli_config, "simulate", "--out", str(out_json))
+    _invoke(cli_config, "ingest", "--input", str(out_json))
+
+    result = _invoke(cli_config, "demo", "--scenario", "search-agent", "--fast")
+    assert result.exit_code == 0
+    assert "STEP 1/5" in result.output
+    assert "STEP 5/5" in result.output
+    assert "visit_count=2" in result.output
+    assert "LLM not configured" in result.output
+
+
 def test_demo_reset_removes_generated_state(cli_config):
     _invoke(cli_config, "demo", "--scenario", "pipeline", "--fast")
     result = _invoke(cli_config, "demo", "--reset")
     assert result.exit_code == 0
     assert "reset: removed" in result.output
+
+
+def test_demo_reset_clears_the_database_and_the_next_run_rebuilds(cli_config):
+    _invoke(cli_config, "demo", "--scenario", "pipeline", "--fast")
+    db_path = cli_config.parent / "data" / "drone.db"
+    assert db_path.is_file()
+
+    _invoke(cli_config, "demo", "--reset")
+    assert not db_path.exists()
+
+    # The next run rebuilds the derived tables from scratch.
+    _invoke(cli_config, "demo", "--scenario", "pipeline", "--fast")
+    conn = connect(db_path)
+    try:
+        init_db(conn)
+        assert count_rows(conn, "summaries") > 0
+    finally:
+        conn.close()
 
 
 def test_unknown_demo_scenario_is_an_error(cli_config):
@@ -90,13 +122,20 @@ def test_unknown_demo_scenario_is_an_error(cli_config):
 
 def test_later_phase_commands_exit_with_status_two(cli_config):
     for args in (
-        ("agent", "what happened at the gate?"),
         ("process-video",),
         ("benchmark",),
     ):
         result = _invoke(cli_config, *args)
         assert result.exit_code == 2, args
         assert "arrives in a later phase" in result.output
+
+
+def test_agent_without_a_key_reports_clearly(cli_config):
+    result = _invoke(cli_config, "agent", "what happened at the gate?")
+    assert result.exit_code == 2
+    assert "LLM not configured" in result.output
+    assert "LLM_MODEL" in result.output
+    assert "LLM_API_KEY" in result.output
 
 
 def test_summary_runs_on_an_empty_database(cli_config):

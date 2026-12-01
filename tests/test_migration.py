@@ -10,6 +10,7 @@ import pytest
 
 from drone_agent.db import (
     SCHEMA_VERSION,
+    clear_derived_tables,
     clear_vectors,
     connect,
     count_vectors,
@@ -158,3 +159,25 @@ def test_sqlite_vec_backend_loads_and_backfills(tmp_path, make_frame):
 def test_unknown_backend_is_rejected(conn):
     with pytest.raises(ValueError, match="unknown vector backend"):
         detect_vector_backend(conn, "faiss")
+
+
+def test_clearing_derived_tables_keeps_the_primary_data(conn, make_frame):
+    insert_frames(conn, [make_frame(frame_id=1)])
+    upsert_vectors(conn, [_record(1)])
+    conn.execute(
+        "INSERT INTO summaries(start_ts, end_ts, level, text) VALUES (?, ?, ?, ?)",
+        (
+            "2026-12-02T00:00:00+00:00",
+            "2026-12-02T00:01:00+00:00",
+            "interval",
+            "one window",
+        ),
+    )
+    conn.commit()
+
+    cleared = clear_derived_tables(conn)
+
+    assert cleared == {"frame_vectors": 1, "summaries": 1}
+    assert count_vectors(conn) == 0
+    assert conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM frames").fetchone()[0] == 1

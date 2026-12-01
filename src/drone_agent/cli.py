@@ -21,6 +21,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import demo as demo_module
+from .agent import LLMNotConfigured, ask, build_tools
 from .config import AppConfig, ConfigError, load_config, parse_time_window
 from .db import (
     connect,
@@ -392,15 +393,17 @@ def demo(
     if reset:
         demo_module.reset_outputs(cfg, console)
         return
-    if scenario != "pipeline":
+    if scenario == "pipeline":
+        seconds = 0.0 if fast else (pause if pause is not None else cfg.demo.pause_seconds)
+        demo_module.run_pipeline(cfg, console, pause_seconds=seconds)
+    elif scenario == "search-agent":
+        demo_module.run_search_agent_demo(cfg, console, fast=fast)
+    else:
         console.print(
             f"[red]unknown scenario {scenario!r}[/red] "
-            "(available: pipeline; the other scenarios arrive in later phases)"
+            "(available: pipeline, search-agent)"
         )
         raise typer.Exit(2)
-
-    seconds = 0.0 if fast else (pause if pause is not None else cfg.demo.pause_seconds)
-    demo_module.run_pipeline(cfg, console, pause_seconds=seconds)
 
 
 def _not_yet(phase: str) -> None:
@@ -409,9 +412,46 @@ def _not_yet(phase: str) -> None:
 
 
 @app.command()
-def agent(question: str = typer.Argument(..., help="Question for the analyst agent.")) -> None:
-    """Ask the analyst agent (Phase 3)."""
-    _not_yet("Phase 3")
+def agent(
+    question: str = typer.Argument(..., help="Question for the analyst agent."),
+    show_tools: bool = typer.Option(
+        False, "--show-tools", help="Print the six tool names and descriptions."
+    ),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Ask the analyst agent a question, answered only from tool results."""
+    cfg = _cfg(config)
+    if not cfg.llm.model.strip() or not cfg.llm.api_key:
+        console.print(
+            "[yellow]LLM not configured: set LLM_MODEL and LLM_API_KEY "
+            "(or OPENROUTER_API_KEY). The model must support tool calling.[/yellow]"
+        )
+        raise typer.Exit(2)
+
+    conn = _open_db(cfg)
+    try:
+        embedder = build_embedder(cfg)
+        backend = detect_vector_backend(conn, cfg.vector.backend)
+        indexed = index_pending(conn, cfg, embedder, backend)
+        console.print(
+            f"[dim]{describe(cfg, embedder, backend)} | vectors indexed: {indexed}[/dim]"
+        )
+        tools = build_tools(conn, cfg, embedder, backend)
+
+        if show_tools:
+            console.print("[bold]Tools:[/bold]")
+            for tool in tools:
+                console.print(f"  - {tool.name}: {tool.description}")
+            console.print()
+
+        try:
+            answer = ask(question, cfg, tools)
+        except LLMNotConfigured as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+            raise typer.Exit(2) from None
+        console.print(f"[bold]Agent:[/bold] {answer}")
+    finally:
+        conn.close()
 
 
 @app.command()

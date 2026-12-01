@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -74,6 +75,11 @@ class MiniLMEmbedder:
                 "sentence-transformers is not installed; "
                 "run `pip install -e '.[search]'` to use the MiniLM embedder"
             ) from exc
+        # Keep the console clean: the hub progress bar and the "unauthenticated
+        # requests" notice are noise in a recorded demo.
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+        logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
         logger.info("loading embedding model %s", self.model_name)
         self._model = SentenceTransformer(self.model_name)
 

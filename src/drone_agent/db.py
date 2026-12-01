@@ -51,6 +51,8 @@ __all__ = [
     "ensure_vector_index",
     "upsert_vectors",
     "clear_vectors",
+    "clear_summaries",
+    "clear_derived_tables",
     "count_vectors",
     "pack_vector",
     "unpack_vector",
@@ -331,6 +333,21 @@ def fetch_frame(conn: sqlite3.Connection, frame_id: int) -> sqlite3.Row | None:
         "FROM frames f JOIN telemetry t ON t.frame_id = f.frame_id WHERE f.frame_id = ?",
         (frame_id,),
     ).fetchone()
+
+
+def fetch_objects_for_frames(
+    conn: sqlite3.Connection, frame_ids: Sequence[int]
+) -> list[sqlite3.Row]:
+    """Objects belonging to these frames, grouped in frame order."""
+    if not frame_ids:
+        return []
+    placeholders = ",".join("?" for _ in frame_ids)
+    return conn.execute(
+        f"SELECT frame_id, track_id, label, attributes_json, confidence, zone "
+        f"FROM objects WHERE frame_id IN ({placeholders}) "
+        "ORDER BY frame_id, id ASC",
+        list(frame_ids),
+    ).fetchall()
 
 
 def fetch_window(
@@ -624,6 +641,26 @@ def clear_vectors(
                 [(frame_id,) for frame_id in frame_ids],
             )
     return len(frame_ids)
+
+
+def clear_summaries(conn: sqlite3.Connection) -> int:
+    """Delete stored summaries. Returns the number of rows removed."""
+    count = int(conn.execute("SELECT COUNT(*) AS n FROM summaries").fetchone()["n"])
+    if count:
+        with conn:
+            conn.execute("DELETE FROM summaries")
+    return count
+
+
+def clear_derived_tables(conn: sqlite3.Connection, *, backend: str = "numpy") -> dict[str, int]:
+    """Clear the tables that are rebuilt from raw frames: vectors and summaries.
+
+    Frames, objects, alerts and visits are the primary data and are left alone;
+    this is what a demo reset needs when the database file itself is kept.
+    """
+    vectors = clear_vectors(conn, backend=backend)
+    summaries = clear_summaries(conn)
+    return {"frame_vectors": vectors, "summaries": summaries}
 
 
 def count_vectors(conn: sqlite3.Connection, model: str | None = None) -> int:

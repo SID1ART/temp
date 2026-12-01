@@ -20,15 +20,34 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .config import AppConfig
-from .db import connect, count_rows, fetch_alerts, init_db
+from .db import (
+    clear_derived_tables,
+    connect,
+    count_rows,
+    detect_vector_backend,
+    fetch_alerts,
+    init_db,
+)
+from .embeddings import build_embedder, describe, index_pending
 from .eventlog import format_alert
 from .ingest import RULES_NOT_IMPLEMENTED, ingest_frames
+from .models import human_zone
+from .search import by_object_text, hybrid, vector
 from .simulator import generate_patrol
+from .summarizer import build_summaries, video_summary, write_summaries
+
+try:
+    from .agent import LLMNotConfigured, ask
+
+    _AGENT_AVAILABLE = True
+except Exception:  # pragma: no cover - langgraph missing in a minimal install
+    _AGENT_AVAILABLE = False
 
 __all__ = [
     "run_pipeline",
     "reset_outputs",
     "warn_if_rules_unimplemented",
+    "run_search_agent_demo",
     "SEVERITIES",
 ]
 
@@ -61,7 +80,12 @@ def warn_if_rules_unimplemented(report, console: Console) -> None:
 
 
 def reset_outputs(cfg: AppConfig, console: Console) -> None:
-    """Remove generated state so the next run starts clean."""
+    """Remove generated state so the next run starts clean.
+
+    The database file goes first; if it cannot be removed (for example because
+    it is open), the derived tables — vectors and summaries — are cleared
+    instead, so a rebuild never mixes old embeddings with new frames.
+    """
     targets = [
         cfg.paths.db,
         Path(f"{cfg.paths.db}-wal"),
@@ -74,7 +98,22 @@ def reset_outputs(cfg: AppConfig, console: Console) -> None:
         if target.exists():
             target.unlink()
             removed.append(target.name)
+
+    derived = {"frame_vectors": 0, "summaries": 0}
+    if cfg.paths.db.exists():
+        conn = connect(cfg.paths.db)
+        try:
+            init_db(conn)
+            derived = clear_derived_tables(conn)
+        finally:
+            conn.close()
+
     console.print(f"reset: removed {len(removed)} file(s)")
+    if any(derived.values()):
+        console.print(
+            f"reset: cleared {derived['frame_vectors']} vector(s) "
+            f"and {derived['summaries']} summary row(s)"
+        )
 
 
 def _write_patrol(cfg: AppConfig) -> tuple[Path, int, int]:
@@ -160,14 +199,151 @@ def run_pipeline(cfg: AppConfig, console: Console, *, pause_seconds: float = 0.0
 
         _banner(console, 5, 5, "Summary")
         console.print(_summary_table(conn, report))
+        written = write_summaries(conn, build_summaries(conn, cfg))
+        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        console.print(f"[bold]One sentence:[/bold] {video_summary(conn, cfg)}")
         counts = {
             "frames": count_rows(conn, "frames"),
             "objects": count_rows(conn, "objects"),
             "visits": count_rows(conn, "visits"),
             "alerts": count_rows(conn, "alerts"),
+            "summaries": count_rows(conn, "summaries"),
             "rules_status": report.rules_status,
         }
     finally:
         conn.close()
+
+    return counts
+
+
+def _demo_conn(cfg: AppConfig):
+    conn = connect(cfg.paths.db)
+    init_db(conn)
+    return conn
+
+
+def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = False) -> dict:
+    """Semantic + hybrid + object search, alerts, summary, then the agent.
+
+    Runs entirely offline when no LLM key is configured; the agent step is
+    replaced by an honest one-liner so the recording never pretends an LLM
+    answered. The step count is 6 with a key and 5 without one.
+    """
+    def pause():
+        _pause(0.0 if fast else cfg.demo.pause_seconds)
+
+    has_llm = bool(_AGENT_AVAILABLE and cfg.llm.model.strip() and cfg.llm.api_key)
+    total = 6 if has_llm else 5
+
+    console.print()
+
+    _banner(console, 1, total, "Semantic search")
+    console.print('[dim]query: "person near the dock"[/dim]')
+    conn = _demo_conn(cfg)
+    try:
+        embedder = build_embedder(cfg)
+        backend = detect_vector_backend(conn, cfg.vector.backend)
+        indexed = index_pending(conn, cfg, embedder, backend)
+        console.print(f"[dim]{describe(cfg, embedder, backend)} | vectors indexed: {indexed}[/dim]")
+        rows = vector(
+            conn,
+            embedder.encode(["person near the dock"])[0],
+            k=5,
+            backend=backend,
+            model=embedder.model_name,
+            candidate_multiplier=cfg.vector.candidate_multiplier,
+        )
+        for row in rows:
+            console.print(
+                f"  [cyan]{row.timestamp.strftime('%H:%M:%S')}[/cyan] "
+                f"{human_zone(row.zone)}  score={row.score:.3f}  {row.caption}",
+                highlight=False,
+            )
+        console.print(f"[dim]{len(rows)} frame(s)[/dim]")
+        pause()
+
+        _banner(console, 2, total, "Hybrid search (FTS + vector, rank fusion)")
+        console.print('[dim]query: "blue f150 at the gate"[/dim]')
+        rows = hybrid(
+            conn,
+            "blue f150 at the gate",
+            embedder.encode(["blue f150 at the gate"])[0],
+            k=5,
+            backend=backend,
+            model=embedder.model_name,
+            candidate_multiplier=cfg.vector.candidate_multiplier,
+        )
+        for row in rows:
+            console.print(
+                f"  [cyan]{row.timestamp.strftime('%H:%M:%S')}[/cyan] "
+                f"{human_zone(row.zone)}  score={row.score:.3f}  {row.caption}",
+                highlight=False,
+            )
+        console.print(f"[dim]{len(rows)} frame(s)[/dim]")
+        pause()
+
+        _banner(console, 3, total, "Object search with visit count")
+        console.print('[dim]query: "blue f150"[/dim]')
+        from .search import visit_count as _visit_count
+
+        frames = by_object_text(conn, "blue f150", limit=5)
+        count = _visit_count(conn, "blue f150")
+        for row in frames:
+            console.print(
+                f"  [cyan]{row.timestamp.strftime('%H:%M:%S')}[/cyan] "
+                f"{human_zone(row.zone)}  {row.caption}",
+                highlight=False,
+            )
+        console.print(f"[dim]{len(frames)} frame(s), visit_count={count}[/dim]")
+        pause()
+
+        _banner(console, 4, total, "Alerts")
+        stored = fetch_alerts(conn)
+        for alert in stored:
+            console.print(format_alert(alert), highlight=False)
+        if not stored:
+            console.print("[dim]no alerts[/dim]")
+        pause()
+
+        _banner(console, 5, total, "Summary")
+        rows = build_summaries(conn, cfg)
+        written = write_summaries(conn, rows)
+        for row in rows:
+            console.print(
+                f"  [cyan]{row.start_ts.strftime('%H:%M')}[/cyan] "
+                f"{row.level:<9} {row.text}",
+                highlight=False,
+            )
+        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        console.print(f"[bold]One sentence:[/bold] {video_summary(conn, cfg)}")
+        counts = {
+            "frames": count_rows(conn, "frames"),
+            "objects": count_rows(conn, "objects"),
+            "alerts": count_rows(conn, "alerts"),
+            "summaries": count_rows(conn, "summaries"),
+        }
+    finally:
+        conn.close()
+
+    if has_llm:
+        console.print()
+        _banner(console, 6, total, "Analyst agent")
+        agent_conn = connect(cfg.paths.db)
+        init_db(agent_conn)
+        try:
+            from .agent.tools import build_tools as _build_tools
+
+            tools = _build_tools(agent_conn, cfg, embedder, backend)
+            answer = ask("How many times did the blue F150 enter?", cfg, tools)
+            console.print(f"[bold]Agent:[/bold] {answer}")
+        except LLMNotConfigured as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+        finally:
+            agent_conn.close()
+    else:
+        console.print()
+        console.print(
+            "[yellow]LLM not configured; showing deterministic summary instead.[/yellow]"
+        )
 
     return counts
