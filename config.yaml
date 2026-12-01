@@ -1,0 +1,108 @@
+# Drone Security Analyst Agent
+# Every tunable value lives here. Nothing in this file may be hardcoded in
+# Python: rule thresholds, windows and limits are all read from this config.
+
+schema_version: 1
+
+simulator:
+  preset: patrol                 # patrol | health
+  seed: 7
+  start: "2026-12-01T23:50:00Z"  # patrol clock start (patrols cross midnight)
+  duration_min: 15
+  frame_interval_s: 5
+  zones: [main_gate, garage, driveway, perimeter_fence, dock]
+  confidence: {default: 0.92, low: 0.40}
+  anomalies:
+    out_of_order: true
+    duplicate: true
+    empty_every_n: 23
+  health:                        # used by the "health" preset only
+    duration_min: 8
+    battery_start_pct: 22
+    battery_end_pct: 8
+    altitude_spike_m: 62
+    altitude_spike_at_s: 120
+    gap_seconds: 40
+    gap_at_s: 300
+
+rules:
+  min_confidence: 0.60
+  cooldown_seconds: 300
+  night_window: {start: "22:00", end: "06:00", tz: "UTC"}
+
+  night_person:
+    severity: WARNING
+
+  loitering:
+    dwell_seconds: 45
+    severity_night: CRITICAL
+    severity_day: WARNING
+
+  restricted_zone_entry:
+    zones: [dock, perimeter_fence]
+    labels: [person]
+    severity: WARNING
+    severity_night: WARNING    # decision deferred to review; flip to CRITICAL to escalate at night
+
+  reentry:
+    window_minutes: 15
+    absence_seconds: 60        # seconds, not frames: valid for video at any frame rate
+
+  battery:
+    warning_pct: 20
+    critical_pct: 10
+
+  altitude:
+    min_m: 25
+    max_m: 45
+
+  telemetry_gap:
+    max_gap_seconds: 40
+
+  optional:
+    vehicle_blocking_gate: {enabled: false, zone: main_gate, block_seconds: 180}
+    group_of_people_night: {enabled: false, min_group: 3}
+
+visits:
+  absence_seconds: 60          # same absence definition as reentry
+
+search:
+  default_limit: 20
+  fts_tokenizer: unicode61
+
+embeddings:
+  backend: st                  # st | hashing (hashing is for tests only)
+  model: sentence-transformers/all-MiniLM-L6-v2
+  dim: 384
+  batch_size: 32
+
+vector:
+  backend: auto                # auto | sqlite_vec | numpy
+  knn_k: 5
+
+summaries:
+  interval_seconds: 60
+  rolling_seconds: 300
+
+llm:
+  provider: openrouter         # openrouter | openai | none
+  model: ""
+  base_url: ""
+  timeout_s: 30
+  temperature: 0.0
+
+demo:
+  pause_seconds: 3
+  seed: 7
+
+benchmark:
+  frame_counts: [10000, 50000, 100000]
+  batch_size: 1000
+  knn_k: 5
+  repeats: 20
+
+paths:
+  data_dir: data
+  db: data/drone.db
+  log: data/events.log
+  output: data/output

@@ -1,0 +1,85 @@
+"""Shared fixtures.
+
+Phase 0 is contract-only: fixtures build models in memory. No database, no
+simulator, no clock-dependent behaviour. That keeps this suite runnable
+offline with no key and no model download.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from drone_agent.config import AppConfig, load_config
+from drone_agent.models import Detection, FrameRecord
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="session")
+def config_path() -> Path:
+    return REPO_ROOT / "config.yaml"
+
+
+@pytest.fixture(scope="session")
+def cfg(config_path: Path) -> AppConfig:
+    return load_config(config_path)
+
+
+@pytest.fixture
+def make_detection():
+    """Factory: a Detection with sensible defaults, overridable per test."""
+
+    def _make(
+        *,
+        track_id: str = "P1",
+        label: str = "person",
+        zone: str | None = "main_gate",
+        confidence: float = 0.92,
+        **attributes: str,
+    ) -> Detection:
+        return Detection(
+            track_id=track_id,
+            label=label,
+            zone=zone,
+            confidence=confidence,
+            attributes=attributes,
+        )
+
+    return _make
+
+
+@pytest.fixture
+def make_frame():
+    """Factory: a FrameRecord at a given UTC timestamp with given detections."""
+
+    def _make(
+        *,
+        frame_id: int = 1,
+        ts: str = "2026-12-02T00:00:00+00:00",
+        zone: str = "main_gate",
+        detections: list[Detection] | None = None,
+        battery_pct: float = 100.0,
+        altitude_m: float = 32.0,
+        caption: str | None = None,
+        **overrides: Any,
+    ) -> FrameRecord:
+        when = ts if isinstance(ts, datetime) else datetime.fromisoformat(ts)
+        payload: dict[str, Any] = {
+            "frame_id": frame_id,
+            "timestamp": when,
+            "zone": zone,
+            "lat": 51.5074,
+            "lon": -0.1278,
+            "altitude_m": altitude_m,
+            "battery_pct": battery_pct,
+            "caption": caption or f"Frame {frame_id}: test frame at {zone}.",
+            "detections": detections or [],
+        }
+        payload.update(overrides)
+        return FrameRecord(**payload)
+
+    return _make

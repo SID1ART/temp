@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Generated data (reproducible from code)
+data/*.db
+data/*.db-*
+data/*.json
+data/events.log
+data/output/
+data/models/
+data/*.mp4
+!data/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db
