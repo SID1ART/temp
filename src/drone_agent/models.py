@@ -220,6 +220,19 @@ class FrameResult(BaseModel):
     caption: str
     image_path: str | None = None
     source: SourceKind = "sim"
+    score: float | None = None  # vector/hybrid similarity; None for exact queries
+
+
+class FrameVector(BaseModel):
+    """One stored embedding: float32 bytes plus the model that produced it."""
+
+    model_config = _FROZEN
+
+    frame_id: int = Field(ge=0)
+    model: str = Field(min_length=1)
+    dim: int = Field(ge=1)
+    vector: bytes = Field(min_length=1)
+    created_ts: UtcDatetime
 
 
 class VisitRecord(BaseModel):

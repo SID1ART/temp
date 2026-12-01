@@ -73,6 +73,7 @@ embeddings:
 vector:
   backend: auto                # auto | sqlite_vec | numpy
   knn_k: 5
+  candidate_multiplier: 5      # over-fetch k * this before post-filtering
 
 summaries:
   interval_seconds: 60
@@ -88,6 +89,10 @@ llm:
 demo:
   pause_seconds: 3
   seed: 7
+
+agent:
+  max_limit: 20                # hard cap applied to every tool argument
+  context_seconds: 30          # +/- window used by get_frame_context
 
 benchmark:
   frame_counts: [10000, 50000, 100000]

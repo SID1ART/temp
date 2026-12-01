@@ -345,6 +345,7 @@ class EmbeddingsConfig(_Base):
 class VectorConfig(_Base):
     backend: Literal["auto", "sqlite_vec", "numpy"] = "auto"
     knn_k: int = Field(default=5, ge=1)
+    candidate_multiplier: int = Field(default=5, ge=1)
 
 
 class SummariesConfig(_Base):
@@ -369,6 +370,11 @@ class LLMConfig(_Base):
 class DemoConfig(_Base):
     pause_seconds: float = Field(default=3, ge=0)
     seed: int = 7
+
+
+class AgentConfig(_Base):
+    max_limit: int = Field(default=20, ge=1, le=100)
+    context_seconds: float = Field(default=30, gt=0)
 
 
 class BenchmarkConfig(_Base):
@@ -403,6 +409,7 @@ class AppConfig(_Base):
     vector: VectorConfig = Field(default_factory=VectorConfig)
     summaries: SummariesConfig = Field(default_factory=SummariesConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     demo: DemoConfig = Field(default_factory=DemoConfig)
     benchmark: BenchmarkConfig = Field(default_factory=BenchmarkConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)

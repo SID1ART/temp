@@ -36,8 +36,8 @@ def frame_factory(make_frame, make_detection):
 
 
 def test_init_is_idempotent(conn):
-    assert schema_version(conn) == 1
-    assert init_db(conn) == 1
+    assert schema_version(conn) == 2
+    assert init_db(conn) == 2
     assert count_rows(conn, "frames") == 0
 
 

@@ -10,19 +10,25 @@ Design notes:
   ``evidence.repeat_index`` (see brief §8);
 * ``frames_fts`` is an FTS5 external-content table kept in sync by triggers, so
   callers never have to remember to update the index;
-* vector storage is not part of schema version 1. It arrives with the Phase 2
-  migration so Phase 1 stays installable without sqlite-vec.
+* schema version 2 adds ``frame_vectors`` as the source of truth (float32 BLOBs)
+  and, when the sqlite-vec extension loads, an optional ``frame_vectors_vec``
+  mirror for KNN. The BLOB table is always present so the numpy fallback works
+  on the same database.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+from array import array
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from .models import Alert, FrameRecord, VisitRecord
+from .models import Alert, FrameRecord, FrameVector, VisitRecord
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -38,11 +44,17 @@ __all__ = [
     "fetch_window",
     "fetch_alerts",
     "count_rows",
+    "detect_vector_backend",
+    "sqlite_vec_version",
+    "ensure_vector_index",
+    "upsert_vectors",
+    "clear_vectors",
+    "count_vectors",
 ]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-_DDL = """
+_DDL_V1 = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -142,6 +154,18 @@ CREATE INDEX IF NOT EXISTS idx_alerts_episode ON alerts(episode_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_visits_sig     ON visits(signature, start_ts);
 """
 
+_DDL_V2 = """
+CREATE TABLE IF NOT EXISTS frame_vectors (
+    frame_id   INTEGER PRIMARY KEY REFERENCES frames(frame_id) ON DELETE CASCADE,
+    model      TEXT NOT NULL,
+    dim        INTEGER NOT NULL CHECK (dim > 0),
+    vector     BLOB NOT NULL,
+    created_ts TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vectors_model ON frame_vectors(model);
+"""
+
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
@@ -163,17 +187,27 @@ def schema_version(conn: sqlite3.Connection) -> int:
 
 
 def init_db(conn: sqlite3.Connection) -> int:
-    """Create the schema if needed. Idempotent; returns the schema version."""
+    """Create or migrate the schema. Idempotent; returns the schema version.
+
+    Forward-only: a database at an older ``user_version`` is migrated one step
+    at a time; a database from a newer release is refused rather than guessed
+    at.
+    """
     version = schema_version(conn)
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema version {version} is newer than supported {SCHEMA_VERSION}"
+        )
     if version == 0:
         with conn:
-            conn.executescript(_DDL)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        return SCHEMA_VERSION
-    if version != SCHEMA_VERSION:
-        raise RuntimeError(
-            f"database schema version {version} does not match supported {SCHEMA_VERSION}"
-        )
+            conn.executescript(_DDL_V1)
+            conn.execute("PRAGMA user_version = 1")
+        version = 1
+    if version == 1:
+        with conn:
+            conn.executescript(_DDL_V2)
+            conn.execute("PRAGMA user_version = 2")
+        version = 2
     return version
 
 
@@ -319,7 +353,15 @@ def fetch_window(
 
 
 def count_rows(conn: sqlite3.Connection, table: str) -> int:
-    allowed = {"telemetry", "frames", "objects", "alerts", "summaries", "visits"}
+    allowed = {
+        "telemetry",
+        "frames",
+        "objects",
+        "alerts",
+        "summaries",
+        "visits",
+        "frame_vectors",
+    }
     if table not in allowed:
         raise ValueError(f"unknown table {table!r}")
     return int(conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"])
@@ -368,3 +410,168 @@ def fetch_alerts(
         )
         for row in rows
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Vectors
+# --------------------------------------------------------------------------- #
+
+
+def detect_vector_backend(conn: sqlite3.Connection, requested: str = "auto") -> str:
+    """Return ``"sqlite_vec"`` or ``"numpy"``, loading the extension if asked.
+
+    ``auto`` prefers sqlite-vec and degrades to numpy with a warning; an explicit
+    ``sqlite_vec`` request raises instead of silently changing behaviour.
+    """
+    if requested not in {"auto", "sqlite_vec", "numpy"}:
+        raise ValueError(f"unknown vector backend {requested!r}")
+    if requested == "numpy":
+        return "numpy"
+
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+    except Exception as exc:  # ImportError, OSError, sqlite3.OperationalError
+        if requested == "sqlite_vec":
+            raise RuntimeError(
+                f"vector.backend is sqlite_vec but the extension could not load: {exc}"
+            ) from exc
+        logger.warning("sqlite-vec unavailable (%s); using the numpy fallback", exc)
+        return "numpy"
+    finally:
+        conn.enable_load_extension(False)
+    return "sqlite_vec"
+
+
+def sqlite_vec_version(conn: sqlite3.Connection) -> str | None:
+    """The loaded extension version, or None when it is not loaded."""
+    try:
+        row = conn.execute("SELECT vec_version()").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return None if row is None else str(row[0])
+
+
+def _vector_json(vector: bytes) -> str:
+    values = array("f")
+    values.frombytes(vector)
+    return json.dumps(values.tolist())
+
+
+def ensure_vector_index(conn: sqlite3.Connection, dim: int, backend: str) -> int:
+    """Create the vec0 mirror when sqlite-vec is active and backfill it.
+
+    Returns the number of rows copied into the mirror. The dimension comes from
+    configuration and is validated, because it is interpolated into DDL.
+    """
+    dimension = int(dim)
+    if dimension <= 0:
+        raise ValueError("embedding dimension must be a positive integer")
+    if backend != "sqlite_vec":
+        return 0
+
+    with conn:
+        conn.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS frame_vectors_vec USING vec0("
+            "frame_id INTEGER PRIMARY KEY, "
+            f"embedding float[{dimension}] distance_metric=cosine)"
+        )
+        rows = conn.execute(
+            "SELECT frame_id, vector FROM frame_vectors "
+            "WHERE frame_id NOT IN (SELECT frame_id FROM frame_vectors_vec)"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "INSERT INTO frame_vectors_vec(frame_id, embedding) VALUES (?, ?)",
+                (row["frame_id"], _vector_json(row["vector"])),
+            )
+    return len(rows)
+
+
+def upsert_vectors(
+    conn: sqlite3.Connection,
+    vectors: Iterable[FrameVector],
+    *,
+    backend: str = "numpy",
+) -> int:
+    """Insert or replace vectors in the BLOB table and, if active, the mirror."""
+    records = list(vectors)
+    if not records:
+        return 0
+    dims = {record.dim for record in records}
+    if len(dims) != 1:
+        raise ValueError("all vectors in one batch must share the same dimension")
+    if backend == "sqlite_vec":
+        ensure_vector_index(conn, records[0].dim, backend)
+
+    rows = [
+        (
+            record.frame_id,
+            record.model,
+            record.dim,
+            record.vector,
+            _iso(record.created_ts),
+        )
+        for record in records
+    ]
+    with conn:
+        conn.executemany(
+            "INSERT INTO frame_vectors(frame_id, model, dim, vector, created_ts) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(frame_id) DO UPDATE SET "
+            "model = excluded.model, dim = excluded.dim, "
+            "vector = excluded.vector, created_ts = excluded.created_ts",
+            rows,
+        )
+        if backend == "sqlite_vec":
+            for record in records:
+                conn.execute(
+                    "DELETE FROM frame_vectors_vec WHERE frame_id = ?", (record.frame_id,)
+                )
+                conn.execute(
+                    "INSERT INTO frame_vectors_vec(frame_id, embedding) VALUES (?, ?)",
+                    (record.frame_id, _vector_json(record.vector)),
+                )
+    return len(records)
+
+
+def clear_vectors(
+    conn: sqlite3.Connection,
+    model: str | None = None,
+    *,
+    backend: str = "numpy",
+) -> int:
+    """Delete stored vectors, optionally only for one model."""
+    if model is None:
+        frame_ids = [row["frame_id"] for row in conn.execute("SELECT frame_id FROM frame_vectors")]
+    else:
+        frame_ids = [
+            row["frame_id"]
+            for row in conn.execute("SELECT frame_id FROM frame_vectors WHERE model = ?", (model,))
+        ]
+    if not frame_ids:
+        return 0
+
+    with conn:
+        if model is None:
+            conn.execute("DELETE FROM frame_vectors")
+        else:
+            conn.execute("DELETE FROM frame_vectors WHERE model = ?", (model,))
+        if backend == "sqlite_vec":
+            conn.executemany(
+                "DELETE FROM frame_vectors_vec WHERE frame_id = ?",
+                [(frame_id,) for frame_id in frame_ids],
+            )
+    return len(frame_ids)
+
+
+def count_vectors(conn: sqlite3.Connection, model: str | None = None) -> int:
+    if model is None:
+        row = conn.execute("SELECT COUNT(*) AS n FROM frame_vectors").fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM frame_vectors WHERE model = ?", (model,)
+        ).fetchone()
+    return int(row["n"])
