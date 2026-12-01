@@ -8,7 +8,6 @@ import sqlite3
 import pytest
 
 from drone_agent.db import (
-    connect,
     count_rows,
     fetch_frame,
     fetch_window,
@@ -21,14 +20,6 @@ from drone_agent.db import (
     set_meta,
 )
 from drone_agent.models import Alert, VisitRecord
-
-
-@pytest.fixture
-def conn(tmp_path):
-    connection = connect(tmp_path / "test.db")
-    init_db(connection)
-    yield connection
-    connection.close()
 
 
 @pytest.fixture

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from drone_agent.config import AppConfig, load_config
+from drone_agent.db import connect, init_db
 from drone_agent.models import Detection, FrameRecord
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,15 @@ def config_path() -> Path:
 @pytest.fixture(scope="session")
 def cfg(config_path: Path) -> AppConfig:
     return load_config(config_path)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    """A fresh database with the Phase 1 schema."""
+    connection = connect(tmp_path / "test.db")
+    init_db(connection)
+    yield connection
+    connection.close()
 
 
 @pytest.fixture

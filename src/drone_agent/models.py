@@ -304,3 +304,4 @@ class IngestReport(BaseModel):
     rule_stats: RuleStats = Field(default_factory=RuleStats)
     vector_backend: VectorBackend = "numpy"
     embedding_backend: EmbeddingBackend | None = None
+    rules_status: str = "ok"  # "ok" | "not_implemented"
