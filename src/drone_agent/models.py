@@ -235,6 +235,17 @@ class FrameVector(BaseModel):
     created_ts: UtcDatetime
 
 
+class SummaryRecord(BaseModel):
+    """One stored summary window."""
+
+    model_config = _FROZEN
+
+    start_ts: UtcDatetime
+    end_ts: UtcDatetime
+    level: SummaryLevel
+    text: str = Field(min_length=1)
+
+
 class VisitRecord(BaseModel):
     """A logged visit: one continuous presence of one object signature.
 

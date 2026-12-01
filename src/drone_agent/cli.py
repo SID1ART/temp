@@ -43,6 +43,7 @@ from .search import (
     visit_count,
 )
 from .simulator import generate_patrol
+from .summarizer import build_summaries, video_summary, write_summaries
 
 app = typer.Typer(
     add_completion=False,
@@ -414,9 +415,45 @@ def agent(question: str = typer.Argument(..., help="Question for the analyst age
 
 
 @app.command()
-def summary() -> None:
-    """Summarise patrol intervals (Phase 4)."""
-    _not_yet("Phase 4")
+def summary(
+    level: str = typer.Option(
+        "all", "--level", help="interval, rolling, final or all (default: all)."
+    ),
+    write: bool = typer.Option(
+        False, "--write", help="Persist the summaries in the summaries table."
+    ),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Print interval, rolling and final patrol summaries."""
+    allowed = {"interval", "rolling", "final", "all"}
+    if level not in allowed:
+        console.print(f"[red]unknown level {level!r}[/red] (choose from {sorted(allowed)})")
+        raise typer.Exit(2)
+
+    cfg = _cfg(config)
+    conn = _open_db(cfg)
+    try:
+        rows = build_summaries(conn, cfg)
+        if level != "all":
+            rows = [row for row in rows if row.level == level]
+        written = write_summaries(conn, rows) if write else 0
+        one_sentence = video_summary(conn, cfg)
+    finally:
+        conn.close()
+
+    table = _table("start", "end", "level", "summary")
+    for row in rows:
+        table.add_row(
+            row.start_ts.strftime("%H:%M"),
+            row.end_ts.strftime("%H:%M"),
+            row.level,
+            row.text,
+        )
+    console.print(table)
+    console.print(f"[dim]{len(rows)} summary row(s)[/dim]")
+    if write:
+        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+    console.print(f"[bold]One sentence:[/bold] {one_sentence}")
 
 
 @app.command("process-video")

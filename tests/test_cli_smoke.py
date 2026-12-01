@@ -91,13 +91,19 @@ def test_unknown_demo_scenario_is_an_error(cli_config):
 def test_later_phase_commands_exit_with_status_two(cli_config):
     for args in (
         ("agent", "what happened at the gate?"),
-        ("summary",),
         ("process-video",),
         ("benchmark",),
     ):
         result = _invoke(cli_config, *args)
         assert result.exit_code == 2, args
         assert "arrives in a later phase" in result.output
+
+
+def test_summary_runs_on_an_empty_database(cli_config):
+    result = _invoke(cli_config, "summary")
+    assert result.exit_code == 0
+    assert "summary row(s)" in result.output
+    assert "no frames yet" in result.output
 
 
 def test_missing_input_is_reported_not_crashed(cli_config):

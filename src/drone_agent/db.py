@@ -26,7 +26,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from .models import Alert, FrameRecord, FrameVector, VisitRecord
+from .models import Alert, FrameRecord, FrameVector, SummaryRecord, VisitRecord
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,8 @@ __all__ = [
     "fetch_frame",
     "fetch_window",
     "fetch_alerts",
+    "insert_summaries",
+    "fetch_summaries",
     "count_rows",
     "detect_vector_backend",
     "sqlite_vec_version",
@@ -409,6 +411,52 @@ def fetch_alerts(
             track_id=row["track_id"],
             frame_id=row["frame_id"],
             evidence=json.loads(row["evidence_json"]),
+        )
+        for row in rows
+    ]
+
+
+def insert_summaries(conn: sqlite3.Connection, summaries: Iterable[SummaryRecord]) -> int:
+    """Upsert summaries so re-running a patrol replaces rather than duplicates."""
+    rows = [
+        (_iso(summary.start_ts), _iso(summary.end_ts), summary.level, summary.text)
+        for summary in summaries
+    ]
+    if not rows:
+        return 0
+    with conn:
+        conn.executemany(
+            "INSERT INTO summaries(start_ts, end_ts, level, text) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(start_ts, end_ts, level) DO UPDATE SET text = excluded.text",
+            rows,
+        )
+    return len(rows)
+
+
+def fetch_summaries(
+    conn: sqlite3.Connection,
+    level: str | None = None,
+    limit: int = 500,
+) -> list[SummaryRecord]:
+    """Stored summaries, oldest first, optionally filtered by level."""
+    if level is None:
+        rows = conn.execute(
+            "SELECT start_ts, end_ts, level, text FROM summaries "
+            "ORDER BY start_ts ASC, end_ts ASC, level ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT start_ts, end_ts, level, text FROM summaries "
+            "WHERE level = ? ORDER BY start_ts ASC, end_ts ASC LIMIT ?",
+            (level, limit),
+        ).fetchall()
+    return [
+        SummaryRecord(
+            start_ts=datetime.fromisoformat(row["start_ts"]),
+            end_ts=datetime.fromisoformat(row["end_ts"]),
+            level=row["level"],
+            text=row["text"],
         )
         for row in rows
     ]
