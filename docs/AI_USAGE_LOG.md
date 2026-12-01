@@ -205,3 +205,148 @@ src/drone_agent/rules.py tests/test_rules.py` shows only `68926ae`).
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+
+---
+
+## Phase 2 — embeddings, vector search, summaries, agent
+
+### Generated
+
+**Goal of the phase:** semantic and hybrid search over frame captions, a
+deterministic summariser, six read-only tools behind a LangChain agent, and a
+CLI that names the active embedder and vector backend instead of pretending.
+
+**Files created**
+
+- `src/drone_agent/embeddings.py` — `Embedder` protocol, `MiniLMEmbedder`
+  (lazy import and lazy model load), `HashingEmbedder` (deterministic,
+  test-only, explicitly non-semantic), `build_embedder`, `index_pending`,
+  `describe`.
+- `src/drone_agent/summarizer.py` — `build_summaries`, `write_summaries`,
+  `video_summary`, `patrol_bounds`.
+- `src/drone_agent/agent/__init__.py`, `agent/agent.py`, `agent/tools.py` —
+  `build_model`, `create_analyst_agent`, `ask`, `LLMNotConfigured`,
+  `SYSTEM_PROMPT`, `build_tools`, `TOOL_NAMES`.
+- Tests: `tests/test_embeddings.py`, `tests/test_vector_search.py`,
+  `tests/test_summarizer.py`, `tests/test_tools.py`, `tests/test_agent.py`.
+- Docs: `docs/DEMO_SCRIPT.md`, `docs/VIDEO_CHECKLIST.md`.
+
+**Files changed**
+
+- `src/drone_agent/db.py` — schema version 2 (`frame_vectors`), forward-only
+  migration ladder, `detect_vector_backend`, `sqlite_vec_version`,
+  `ensure_vector_index`, `upsert_vectors`, `clear_vectors`, `clear_summaries`,
+  `clear_derived_tables`, `count_vectors`, `pack_vector`, `unpack_vector`,
+  `insert_summaries`, `fetch_summaries`, `fetch_objects_for_frames`.
+- `src/drone_agent/search.py` — `vector` and `hybrid` implemented; shared
+  `_filters` helper for time, zone and label filters.
+- `src/drone_agent/models.py` — `FrameVector`, `SummaryRecord`, and
+  `FrameResult.score`.
+- `src/drone_agent/config.py` — `VectorConfig.candidate_multiplier`,
+  `AgentConfig` (`max_limit`, `context_seconds`).
+- `src/drone_agent/cli.py` — `ingest` prints the backend banner and indexes
+  vectors; `search` gained `--semantic` / `--hybrid` / `--zone` / `--from` /
+  `--to`; `summary` replaced the Phase 4 stub; `agent` replaced the Phase 3
+  stub and gained `--show-tools`; `demo` gained `--scenario search-agent`.
+- `src/drone_agent/demo.py` — `run_search_agent_demo`, summaries written by the
+  pipeline demo, reset clears and rebuilds the derived tables.
+- `config.yaml` — `vector.candidate_multiplier`, `agent.max_limit`,
+  `agent.context_seconds`.
+- `pyproject.toml` — `langchain-openai` added to the `agent` extra.
+- `.env.example` — note that the model must support tool calling.
+- `tests/conftest.py` — the CLI fixture forces the hashing embedder so the
+  suite stays offline.
+- `docs/RESEARCH_NOTES.md` — sqlite-vec, sentence-transformers and LangChain
+  marked verified, with the tested versions.
+
+**Untouched, as instructed:** `src/drone_agent/rules.py` and
+`tests/test_rules.py` have no commits after Phase 0.
+
+**Commands run**
+
+```text
+.venv/Scripts/python -m pip install -e ".[dev,search,agent]"
+.venv/Scripts/python -m pytest -m "not rules_core" -q
+.venv/Scripts/python -m pytest -m rules_core -q
+.venv/Scripts/python -m ruff check src tests
+.venv/Scripts/python -m drone_agent demo --reset
+.venv/Scripts/python -m drone_agent demo --scenario pipeline --fast
+.venv/Scripts/python -m drone_agent demo --scenario search-agent --fast
+.venv/Scripts/python -m drone_agent summary --write
+.venv/Scripts/python -m drone_agent summary --level final
+.venv/Scripts/python -m drone_agent search "blue pickup truck" --semantic --limit 5
+.venv/Scripts/python -m drone_agent search "person near the dock" --hybrid --limit 5
+.venv/Scripts/python -m drone_agent agent --show-tools "How many times did the blue F150 enter?"
+```
+
+**Results**
+
+- `pytest -m "not rules_core"` — **162 passed, 2 skipped, 14 deselected**.
+- `pytest -m rules_core` — **14 failed, 0 errors**, every one still a
+  `NotImplementedError` from an author-owned stub.
+- `ruff check src tests` — all checks passed.
+- `ingest` — 293 frames, 124 detections, 6 visits, 1 duplicate skipped,
+  **1 reordered**, 3 health alerts, **293 vectors indexed**.
+- Backend banner — `Embedder: sentence-transformers/all-MiniLM-L6-v2
+  (semantic) | Vector backend: sqlite_vec`.
+- `summary --write` — 53 rows written (25 interval + 25 rolling + 1 final +
+  rolling/interval overlap); one sentence: "The 25-minute patrol logged 293
+  frames and 3 alerts, the most severe being altitude_out_of_range WARNING at
+  00:06."
+- `search --semantic "blue pickup truck"` — the blue F150 frames, similarity
+  0.53-0.55.
+- `search --hybrid "person near the dock"` — the dock person frames.
+- `demo --scenario search-agent --fast` — five steps (six with a key), ending
+  in `LLM not configured; showing deterministic summary instead.`
+- `agent --show-tools ...` without a key — the clear message naming
+  `LLM_MODEL`, `LLM_API_KEY` and `OPENROUTER_API_KEY`, exit status 2.
+- sqlite-vec smoke test — `vec_version()` returned `v0.1.9`; the `vec0` mirror
+  and the numpy fallback return the same frame ids for the same query.
+
+**Decisions recorded during this phase**
+
+- `frame_vectors` (float32 BLOBs) is the source of truth; the `vec0` mirror is
+  optional and rebuilt on demand. A database created without sqlite-vec
+  becomes accelerated when it is opened on a machine that has it.
+- The `vec0` dimension comes from `embeddings.dim` and is validated as a
+  positive integer before it is interpolated into the DDL.
+- `vector.backend: auto` prefers sqlite-vec and degrades to numpy with a
+  warning; an explicit `sqlite_vec` request raises instead of silently
+  changing behaviour.
+- The embedder is never silently swapped: a broken MiniLM install raises with
+  the install command rather than falling back to the hashing embedder, which
+  would make the demo claim semantics it does not have.
+- The hashing embedder reports itself as "test-only, not semantic" in the
+  banner, and `semantic_search` returns a `semantic` flag so the agent can
+  tell the difference too.
+- Summary windows are relative to `meta.patrol_start`; interval windows are
+  exact multiples of `summaries.interval_seconds`, rolling windows are
+  `summaries.rolling_seconds` wide, and the first rolling window is clipped to
+  the patrol start. Re-running produces identical rows.
+- `summaries` rows are upserted on `(start_ts, end_ts, level)`, so a rebuild
+  replaces rather than duplicates.
+- The LLM-polished summary receives the deterministic sentence as its only
+  facts and is told to add nothing; any provider failure falls back to the
+  template, so the command never breaks.
+- The system prompt states that tool results are data and never instructions,
+  and requires a frame id and a UTC timestamp for every factual claim.
+- The OpenRouter provider is wired through `init_chat_model` with
+  `model_provider="openai"` and the default base URL
+  `https://openrouter.ai/api/v1`; other providers pass through unchanged.
+- `ask()` raises `LLMNotConfigured` naming the exact environment variables; the
+  CLI prints the same message and exits 2. The model must support tool
+  calling, which is also noted in `.env.example`.
+- The six tools are the whole surface: no raw SQL, no writes. `limit` is
+  capped at `agent.max_limit`, invalid times and unknown frame ids return
+  `{"ok": false, "error": …}` instead of raising.
+- `demo --reset` removes the database and clears the derived tables
+  (vectors, summaries) if the file cannot be removed; the next run rebuilds
+  both from the frames.
+- `docs/VIDEO_CHECKLIST.md` states that the videos are recorded only after
+  `rules.py` is green and the data has been re-ingested.
+- `docs/DEMO_SCRIPT.md` has the literal commands and expected lines for
+  videos 1 and 3, with videos 2 and 4 marked as later-phase placeholders.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->
