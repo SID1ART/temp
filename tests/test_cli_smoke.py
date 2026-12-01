@@ -1,0 +1,127 @@
+"""CLI smoke tests: every Phase 1 command runs, and later phases fail loudly."""
+
+from __future__ import annotations
+
+import yaml
+from typer.testing import CliRunner
+
+from drone_agent.cli import app
+
+runner = CliRunner()
+
+
+def _invoke(cfg_path, *args):
+    return runner.invoke(app, list(args), env={"DRONE_AGENT_CONFIG": str(cfg_path)})
+
+
+def test_simulate_writes_a_reproducible_patrol(config_path, tmp_path):
+    result = _invoke(config_path, "simulate", "--out", str(tmp_path / "patrol.json"))
+    assert result.exit_code == 0
+    assert "Wrote 294 frames" in result.output
+    assert "293 unique" in result.output
+    assert (tmp_path / "patrol.json").is_file()
+
+
+def test_full_chain_simulate_ingest_alerts_query_search_visits(cli_config):
+    out_json = cli_config.parent / "patrol.json"
+
+    simulated = _invoke(cli_config, "simulate", "--out", str(out_json))
+    assert simulated.exit_code == 0
+
+    ingested = _invoke(cli_config, "ingest", "--input", str(out_json))
+    assert ingested.exit_code == 0
+    assert "frames inserted" in ingested.output
+    # The author's rules are not written yet; the warning must be visible in the
+    # terminal, not only in the log.
+    assert "detection rules not implemented" in ingested.output
+
+    alerts = _invoke(cli_config, "alerts")
+    assert alerts.exit_code == 0
+    assert "low_battery" in alerts.output
+
+    explained = _invoke(cli_config, "alerts", "--explain")
+    assert explained.exit_code == 0
+    assert "evidence=" in explained.output
+
+    queried = _invoke(cli_config, "query", "--object", "truck")
+    assert queried.exit_code == 0
+    assert "Blue Ford F150 at garage" in queried.output
+
+    searched = _invoke(cli_config, "search", "delivery van")
+    assert searched.exit_code == 0
+    assert "Delivery Van" in searched.output
+
+    count = _invoke(cli_config, "visits", "--subject", "blue f150", "--count")
+    assert count.exit_code == 0
+    assert count.output.strip() == "2"
+
+
+def test_time_only_from_and_to_roll_past_midnight(cli_config):
+    out_json = cli_config.parent / "patrol.json"
+    _invoke(cli_config, "simulate", "--out", str(out_json))
+    _invoke(cli_config, "ingest", "--input", str(out_json))
+
+    result = _invoke(cli_config, "query", "--zone", "dock", "--from", "00:12", "--to", "00:12:20")
+    assert result.exit_code == 0
+    assert "Person at dock" in result.output
+
+
+def test_demo_pipeline_fast_runs_all_five_steps(cli_config):
+    result = _invoke(cli_config, "demo", "--scenario", "pipeline", "--fast")
+    assert result.exit_code == 0
+    for step in range(1, 6):
+        assert f"STEP {step}/5" in result.output
+    assert "Patrol summary" in result.output
+    assert "detection rules not implemented" in result.output
+
+
+def test_demo_reset_removes_generated_state(cli_config):
+    _invoke(cli_config, "demo", "--scenario", "pipeline", "--fast")
+    result = _invoke(cli_config, "demo", "--reset")
+    assert result.exit_code == 0
+    assert "reset: removed" in result.output
+
+
+def test_unknown_demo_scenario_is_an_error(cli_config):
+    result = _invoke(cli_config, "demo", "--scenario", "nope", "--fast")
+    assert result.exit_code == 2
+    assert "unknown scenario" in result.output
+
+
+def test_later_phase_commands_exit_with_status_two(cli_config):
+    for args in (
+        ("agent", "what happened at the gate?"),
+        ("summary",),
+        ("process-video",),
+        ("benchmark",),
+    ):
+        result = _invoke(cli_config, *args)
+        assert result.exit_code == 2, args
+        assert "arrives in a later phase" in result.output
+
+
+def test_missing_input_is_reported_not_crashed(cli_config):
+    result = _invoke(cli_config, "ingest", "--input", str(cli_config.parent / "nope.json"))
+    assert result.exit_code == 2
+    assert "input not found" in result.output
+
+
+def test_invalid_time_is_reported(cli_config):
+    result = _invoke(cli_config, "query", "--from", "not-a-time")
+    assert result.exit_code != 0
+    assert "invalid time" in result.output
+
+
+def test_config_error_is_reported(tmp_path):
+    result = _invoke(tmp_path / "missing.yaml", "simulate")
+    assert result.exit_code == 2
+    assert "config error" in result.output
+
+
+def test_yaml_config_is_copied_with_absolute_paths(config_path, tmp_path, cli_config):
+    """Guard: the fixture must not accidentally mutate the repo config."""
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["paths"]["db"] == "data/drone.db"
+
+    copied = yaml.safe_load(cli_config.read_text(encoding="utf-8"))
+    assert str(tmp_path) in copied["paths"]["db"]

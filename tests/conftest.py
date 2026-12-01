@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from drone_agent.config import AppConfig, load_config
 from drone_agent.db import connect, init_db
@@ -37,6 +38,23 @@ def conn(tmp_path):
     init_db(connection)
     yield connection
     connection.close()
+
+
+@pytest.fixture
+def cli_config(config_path: Path, tmp_path: Path) -> Path:
+    """A copy of config.yaml whose generated paths point at ``tmp_path``."""
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    raw["paths"] = {
+        "data_dir": str(data_dir),
+        "db": str(data_dir / "drone.db"),
+        "log": str(data_dir / "events.log"),
+        "output": str(data_dir / "output"),
+    }
+    target = tmp_path / "config.yaml"
+    target.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return target
 
 
 @pytest.fixture

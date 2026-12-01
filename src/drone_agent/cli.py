@@ -1,0 +1,351 @@
+"""Command line interface.
+
+Presentation only: every command loads the config, delegates to a library
+function and renders the result. No thresholds are duplicated here.
+
+Commands that belong to later phases (``agent``, ``summary``, ``process-video``,
+``benchmark``) exist and exit with status 2 instead of silently doing nothing,
+so a scripted demo fails loudly rather than appearing to work.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date as date_type
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import demo as demo_module
+from .config import AppConfig, ConfigError, load_config, parse_time_window
+from .db import (
+    connect,
+    fetch_alerts,
+    get_meta,
+    init_db,
+)
+from .ingest import ingest_frames, read_frames
+from .models import FrameResult, human_zone
+from .search import by_object_text, by_time, by_zone, fts, list_visits, visit_count
+from .simulator import generate_patrol
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Drone Security Analyst Agent: patrol telemetry, alerts and search.",
+)
+
+console = Console(emoji=False)
+
+ConfigOption = typer.Option(None, "--config", help="Path to config.yaml (default: repo root).")
+
+
+def _cfg(path: Path | None) -> AppConfig:
+    try:
+        return load_config(path)
+    except ConfigError as exc:
+        console.print(f"[red]config error:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+
+def _open_db(cfg: AppConfig) -> sqlite3.Connection:
+    conn = connect(cfg.paths.db)
+    init_db(conn)
+    return conn
+
+
+def _patrol_start(cfg: AppConfig, conn: sqlite3.Connection):
+    stored = get_meta(conn, "patrol_start")
+    if stored:
+        from datetime import datetime
+
+        return datetime.fromisoformat(stored)
+    return cfg.simulator.start
+
+
+def _table(*columns: str) -> Table:
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for column in columns:
+        table.add_column(column)
+    return table
+
+
+def _print_frames(rows: list[FrameResult]) -> None:
+    if not rows:
+        console.print("[dim]no matching frames[/dim]")
+        return
+    table = _table("time", "zone", "caption")
+    for row in rows:
+        table.add_row(row.timestamp.strftime("%H:%M:%S"), human_zone(row.zone), row.caption)
+    console.print(table)
+    console.print(f"[dim]{len(rows)} frame(s)[/dim]")
+
+
+def _print_alerts(alerts, *, explain: bool = False) -> None:
+    if not alerts:
+        console.print("[dim]no alerts[/dim]")
+        return
+    table = _table("time", "severity", "rule", "zone", "message")
+    for alert in alerts:
+        table.add_row(
+            alert.timestamp.strftime("%H:%M:%S"),
+            alert.severity,
+            alert.rule_id,
+            human_zone(alert.zone),
+            alert.message,
+        )
+    console.print(table)
+    console.print(f"[dim]{len(alerts)} alert(s)[/dim]")
+
+    if explain:
+        console.print()
+        console.print("[bold]Why these fired[/bold]")
+        for alert in alerts:
+            evidence = json.dumps(alert.evidence, sort_keys=True)
+            console.print(
+                f"  [cyan]{alert.timestamp.strftime('%H:%M:%S')}[/cyan] "
+                f"{alert.rule_id}  episode={alert.episode_id}\n"
+                f"    evidence={evidence}",
+                highlight=False,
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+
+@app.command()
+def simulate(
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Where to write the patrol JSON.")
+    ] = None,
+    config: Path | None = ConfigOption,
+) -> None:
+    """Generate the deterministic patrol and write it as JSON."""
+    cfg = _cfg(config)
+    frames = generate_patrol(cfg)
+    target = out or (cfg.paths.data_dir / "patrol.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps([frame.model_dump(mode="json") for frame in frames], indent=2),
+        encoding="utf-8",
+    )
+    unique = len({frame.frame_id for frame in frames})
+    console.print(
+        f"Wrote [bold]{len(frames)}[/bold] frames "
+        f"([bold]{unique}[/bold] unique) to [cyan]{target}[/cyan]"
+    )
+
+
+@app.command()
+def ingest(
+    input_path: Annotated[
+        Path | None,
+        typer.Option("--input", help="Patrol JSON to ingest (default: data/patrol.json)."),
+    ] = None,
+    strict_rules: bool = typer.Option(
+        False,
+        "--strict-rules",
+        help="Fail instead of tolerating unimplemented rule stubs.",
+    ),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Load frames into SQLite and evaluate the rule engine."""
+    cfg = _cfg(config)
+    source = input_path or (cfg.paths.data_dir / "patrol.json")
+    if not source.is_file():
+        console.print(f"[red]input not found:[/red] {source} (run `simulate` first)")
+        raise typer.Exit(2)
+
+    frames = read_frames(source)
+    conn = _open_db(cfg)
+    try:
+        report = ingest_frames(frames, conn, cfg, strict_rules=strict_rules)
+    finally:
+        conn.close()
+
+    table = _table("counter", "value")
+    table.add_row("frames read", str(report.frames_read))
+    table.add_row("frames inserted", str(report.frames_inserted))
+    table.add_row("duplicates skipped", str(report.duplicates_skipped))
+    table.add_row("reordered", str(report.reordered))
+    table.add_row("detections inserted", str(report.detections_inserted))
+    table.add_row("visits recorded", str(report.visits_recorded))
+    table.add_row("alerts", str(len(report.alerts)))
+    console.print(table)
+
+    demo_module.warn_if_rules_unimplemented(report, console)
+
+
+@app.command()
+def alerts(
+    severity: str | None = typer.Option(
+        None, "--severity", help="INFO, WARNING or CRITICAL."
+    ),
+    explain: bool = typer.Option(False, "--explain", help="Show evidence for each alert."),
+    config: Path | None = ConfigOption,
+) -> None:
+    """List stored alerts, oldest first."""
+    cfg = _cfg(config)
+    conn = _open_db(cfg)
+    try:
+        rows = fetch_alerts(conn, severity=severity.upper() if severity else None)
+    finally:
+        conn.close()
+    _print_alerts(rows, explain=explain)
+
+
+@app.command()
+def query(
+    object_label: str | None = typer.Option(
+        None, "--object", help="Free-text object query, e.g. 'blue f150' or 'person'."
+    ),
+    zone: str | None = typer.Option(None, "--zone", help="Drone zone, e.g. dock."),
+    from_: str | None = typer.Option(None, "--from", help="ISO-8601 timestamp or HH:MM."),
+    to: str | None = typer.Option(None, "--to", help="ISO-8601 timestamp or HH:MM."),
+    on_date: str | None = typer.Option(
+        None, "--date", help="Anchor time-only --from/--to to this YYYY-MM-DD."
+    ),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows."),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Query frames by object, zone or time."""
+    cfg = _cfg(config)
+    conn = _open_db(cfg)
+    try:
+        anchor = date_type.fromisoformat(on_date) if on_date else None
+        try:
+            start, end = parse_time_window(
+                from_, to, patrol_start=_patrol_start(cfg, conn), on_date=anchor
+            )
+        except (ConfigError, ValueError) as exc:
+            console.print(f"[red]invalid time window:[/red] {exc}")
+            raise typer.Exit(2) from exc
+        if object_label is not None:
+            rows = by_object_text(
+                conn, object_label, zone=zone, start=start, end=end, limit=limit
+            )
+        elif zone is not None:
+            rows = by_zone(conn, zone, start=start, end=end, limit=limit)
+        else:
+            rows = by_time(conn, start=start, end=end, limit=limit)
+    finally:
+        conn.close()
+    _print_frames(rows)
+
+
+@app.command()
+def search(
+    text: str = typer.Argument(..., help="Full-text query over frame captions."),
+    limit: int = typer.Option(20, "--limit", help="Maximum rows."),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Full-text search over captions."""
+    cfg = _cfg(config)
+    conn = _open_db(cfg)
+    try:
+        rows = fts(conn, text, limit=limit)
+    finally:
+        conn.close()
+    _print_frames(rows)
+
+
+@app.command()
+def visits(
+    subject: str | None = typer.Option(
+        None, "--subject", help="Label or signature, e.g. 'blue f150'."
+    ),
+    count: bool = typer.Option(False, "--count", help="Print only the number of visits."),
+    config: Path | None = ConfigOption,
+) -> None:
+    """List logged visits (presence records, not alerts)."""
+    cfg = _cfg(config)
+    conn = _open_db(cfg)
+    try:
+        if count:
+            if subject is None:
+                console.print("[red]--count needs --subject[/red]")
+                raise typer.Exit(2)
+            console.print(visit_count(conn, subject))
+            return
+        rows = list_visits(conn, subject)
+    finally:
+        conn.close()
+
+    table = _table("start", "end", "subject", "first zone", "last zone", "frames")
+    for visit in rows:
+        table.add_row(
+            visit.start_ts.strftime("%H:%M:%S"),
+            visit.end_ts.strftime("%H:%M:%S"),
+            " ".join(part for part in (visit.color, visit.make) if part).title()
+            or visit.label.title(),
+            human_zone(visit.zone_first),
+            human_zone(visit.zone_last),
+            str(visit.frame_count),
+        )
+    console.print(table)
+    console.print(f"[dim]{len(rows)} visit(s)[/dim]")
+
+
+@app.command()
+def demo(
+    scenario: str = typer.Option("pipeline", "--scenario", help="Demo scenario to run."),
+    fast: bool = typer.Option(False, "--fast", help="Do not pause between steps."),
+    pause: float | None = typer.Option(
+        None, "--pause", help="Seconds between steps (default: config demo.pause_seconds)."
+    ),
+    reset: bool = typer.Option(False, "--reset", help="Delete the database and start over."),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Run a scripted, deterministic demo."""
+    cfg = _cfg(config)
+    if reset:
+        demo_module.reset_outputs(cfg, console)
+        return
+    if scenario != "pipeline":
+        console.print(
+            f"[red]unknown scenario {scenario!r}[/red] "
+            "(available: pipeline; the other scenarios arrive in later phases)"
+        )
+        raise typer.Exit(2)
+
+    seconds = 0.0 if fast else (pause if pause is not None else cfg.demo.pause_seconds)
+    demo_module.run_pipeline(cfg, console, pause_seconds=seconds)
+
+
+def _not_yet(phase: str) -> None:
+    console.print(f"[yellow]{phase}[/yellow]: this command arrives in a later phase.")
+    raise typer.Exit(2)
+
+
+@app.command()
+def agent(question: str = typer.Argument(..., help="Question for the analyst agent.")) -> None:
+    """Ask the analyst agent (Phase 3)."""
+    _not_yet("Phase 3")
+
+
+@app.command()
+def summary() -> None:
+    """Summarise patrol intervals (Phase 4)."""
+    _not_yet("Phase 4")
+
+
+@app.command("process-video")
+def process_video() -> None:
+    """Ingest a real video clip (Phase 2)."""
+    _not_yet("Phase 2")
+
+
+@app.command()
+def benchmark() -> None:
+    """Run the scalability benchmark (Phase 5)."""
+    _not_yet("Phase 5")
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through the console script
+    app()

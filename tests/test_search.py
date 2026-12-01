@@ -12,6 +12,7 @@ from drone_agent.ingest import ingest_frames
 from drone_agent.models import RuleStats
 from drone_agent.search import (
     by_object,
+    by_object_text,
     by_time,
     by_zone,
     fts,
@@ -58,6 +59,14 @@ def test_attribute_filter_is_exact_and_normalised(patrol_db):
     assert len(blue) > 80
     none = by_object(patrol_db, "truck", attributes={"color": "red"}, limit=500)
     assert none == []
+
+
+def test_free_text_object_query_finds_blue_f150_only(patrol_db):
+    matches = by_object_text(patrol_db, "blue f150", limit=500)
+    assert matches
+    assert all("Blue Ford F150" in frame.caption for frame in matches)
+    assert len(by_object_text(patrol_db, "white van", limit=500)) > 0
+    assert by_object_text(patrol_db, "red ferrari", limit=500) == []
 
 
 def test_time_window_spans_midnight(patrol_db):

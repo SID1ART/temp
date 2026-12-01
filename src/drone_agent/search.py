@@ -21,6 +21,7 @@ from .models import FrameResult, VisitRecord, normalise_text
 __all__ = [
     "by_time",
     "by_object",
+    "by_object_text",
     "by_zone",
     "fts",
     "visit_count",
@@ -85,6 +86,54 @@ def by_object(
         clauses.append(f"json_extract(o.attributes_json, '$.{key}') = ?")
         params.append(normalise_text(value))
 
+    if start is not None:
+        clauses.append("t.timestamp >= ?")
+        params.append(_iso(start))
+    if end is not None:
+        clauses.append("t.timestamp <= ?")
+        params.append(_iso(end))
+
+    params.append(_clamp(limit))
+    sql = (
+        "SELECT DISTINCT f.frame_id, t.timestamp, t.zone, f.caption, f.image_path, f.source "
+        "FROM objects o "
+        "JOIN frames f ON f.frame_id = o.frame_id "
+        "JOIN telemetry t ON t.frame_id = f.frame_id "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY t.timestamp ASC, f.frame_id ASC LIMIT ?"
+    )
+    return [_to_result(row) for row in conn.execute(sql, params).fetchall()]
+
+
+def by_object_text(
+    conn: sqlite3.Connection,
+    text: str,
+    zone: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    limit: int = 20,
+) -> list[FrameResult]:
+    """Free-text object lookup over label and attributes, e.g. ``"blue f150"``.
+
+    Every alphanumeric token must appear in the object's label or in its
+    normalised attributes, so ``"blue f150"`` finds the blue Ford F150 without
+    the caller knowing that ``label`` is ``truck``. This is the convenience
+    query behind ``drone query --object``; :func:`by_object` remains the exact
+    filter for callers that already know the label.
+    """
+    tokens = _TOKEN.findall(normalise_text(text))
+    if not tokens:
+        raise ValueError("object text must contain at least one alphanumeric token")
+
+    clauses = ["(o.label LIKE ? OR o.attributes_json LIKE ?)" for _ in tokens]
+    params: list[object] = []
+    for token in tokens:
+        pattern = f"%{token}%"
+        params.extend([pattern, pattern])
+
+    if zone is not None:
+        clauses.append("o.zone = ?")
+        params.append(normalise_text(zone))
     if start is not None:
         clauses.append("t.timestamp >= ?")
         params.append(_iso(start))

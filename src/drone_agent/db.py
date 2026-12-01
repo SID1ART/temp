@@ -36,6 +36,7 @@ __all__ = [
     "insert_visits",
     "fetch_frame",
     "fetch_window",
+    "fetch_alerts",
     "count_rows",
 ]
 
@@ -322,3 +323,48 @@ def count_rows(conn: sqlite3.Connection, table: str) -> int:
     if table not in allowed:
         raise ValueError(f"unknown table {table!r}")
     return int(conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"])
+
+
+def fetch_alerts(
+    conn: sqlite3.Connection,
+    *,
+    severity: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    limit: int = 500,
+) -> list[Alert]:
+    """Alerts in chronological order, with evidence decoded back to a dict."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if severity is not None:
+        clauses.append("severity = ?")
+        params.append(severity)
+    if start is not None:
+        clauses.append("timestamp >= ?")
+        params.append(_iso(start))
+    if end is not None:
+        clauses.append("timestamp <= ?")
+        params.append(_iso(end))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    rows = conn.execute(
+        "SELECT alert_id, timestamp, rule_id, severity, message, episode_id, zone, "
+        f"track_id, frame_id, evidence_json FROM alerts {where} "
+        "ORDER BY timestamp ASC, alert_id ASC LIMIT ?",
+        params,
+    ).fetchall()
+    return [
+        Alert(
+            alert_id=row["alert_id"],
+            timestamp=datetime.fromisoformat(row["timestamp"]),
+            rule_id=row["rule_id"],
+            severity=row["severity"],
+            message=row["message"],
+            episode_id=row["episode_id"],
+            zone=row["zone"],
+            track_id=row["track_id"],
+            frame_id=row["frame_id"],
+            evidence=json.loads(row["evidence_json"]),
+        )
+        for row in rows
+    ]
