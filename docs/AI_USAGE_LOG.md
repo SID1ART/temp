@@ -74,6 +74,24 @@ grep -rn "TODO(user)" src/
   casing.
 - The hashing embedder is test-only; MiniLM remains the semantic backend.
 
+**Review follow-up (approved after Phase 0)**
+
+- `docs/PROJECT_BRIEF.md` §19.9 added: one patrol must script a brief dock
+  entry around 00:12, battery dropping below 20% near the end, one
+  altitude-spike frame and a ~40 s telemetry gap; the two optional rules stay
+  disabled. Because of these timestamps the patrol window becomes
+  23:50-00:15 (~300 frames), superseding the "~15 minutes" figure in §7.
+- `docs/PROJECT_BRIEF.md` §8 and §14 now state the cooldown resolution: one
+  row per `(rule_id, episode_id)` inside the cooldown window, a repeat row
+  with `evidence.repeat_index` after it, and no `UNIQUE(episode_id, rule_id)`
+  constraint.
+- `PLAN.md`, the working plan document, was deleted at the author's request.
+- `tzdata` was added as a runtime dependency: Windows ships no system zoneinfo
+  database, so `ZoneInfo("UTC")` raises `ZoneInfoNotFoundError` without it.
+- The project is installed into `.venv`; the first global `pip install -e .`
+  downgraded `click`, so the global `click` was restored to 8.4.2 and checked
+  against `typer` and `huggingface_hub`.
+
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->

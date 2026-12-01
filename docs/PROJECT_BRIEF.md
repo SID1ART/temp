@@ -144,9 +144,14 @@ Rules (all thresholds in config.yaml):
   match a vehicle that exited within reentry_window_minutes
   (default 15) under a different track_id -> WARNING.
   Format: "Blue Ford F150 re-entered via main gate, 00:09 (first seen 23:56)."
-- cooldown: suppress repeat alerts with the same (rule_id, track_id, zone)
-  for cooldown_seconds (default 300). Alerts have an open/closed
-  lifecycle conceptually: one alert per episode, not per frame.
+- cooldown: alerts are keyed by (rule_id, episode_id), never by frame.
+  Inside cooldown_seconds (default 300) at most one row is written per
+  pair; after the window a repeat row is allowed and carries
+  evidence.repeat_index >= 2. There is deliberately NO
+  UNIQUE(episode_id, rule_id) constraint in the database: the brief asks
+  both for "one alert per episode" and for an alert that "fires again
+  after cooldown", and the cooldown is the only place those two
+  sentences agree.
 Must handle out-of-order frames, empty frames, midnight rollover.
 Defaults are ASSUMPTIONS and must be listed in the README/report.
 
@@ -199,6 +204,10 @@ measured numbers only; do not invent targets.
 - Night escalation across midnight (23:59:50 -> 00:00:10).
 - Low-confidence detection does not alert.
 - Cooldown suppresses duplicates; alert fires again after cooldown.
+- Cooldown resolution is explicit: exactly one row per (rule_id,
+  episode_id) inside the window, then a repeat row with
+  repeat_index = 2 afterwards, and no uniqueness error from the database
+  on (episode_id, rule_id).
 - Re-entry alert fires for same vehicle under new track id; not for a
   different vehicle.
 - Empty frames produce no alerts; out-of-order frames are sorted;
@@ -383,3 +392,22 @@ video has none.
 - The semantic search demo and the agent use the MiniLM embedder. The hashing
   embedder exists only so tests run without a network download, and is never
   presented as semantic search.
+
+### 19.9 Simulator events
+
+One patrol run must script all of the following:
+
+- a person briefly entering the dock around 00:12 (triggers
+  restricted_zone_entry);
+- battery dropping below 20% near the end of the patrol (low_battery
+  WARNING);
+- one frame with an altitude spike outside the flight band
+  (altitude_out_of_range);
+- a telemetry gap of about 40 s (telemetry_gap).
+
+The two optional rules (vehicle_blocking_gate, group_of_people_night) stay
+disabled.
+
+Together with the events in §7 this requires a patrol window of 23:50-00:15,
+about 300 frames at one frame every 5 s. The "~15 minutes" and "~180 frames"
+figures in §7 are superseded by this list.
