@@ -49,11 +49,14 @@ def test_repo_config_loads_with_expected_defaults(cfg):
 
 def test_repo_config_exposes_the_vision_block(cfg):
     vision = cfg.vision
-    assert vision.sample_fps == 2
+    assert vision.tracking_fps == 10
     assert vision.diff_threshold == 12
     assert vision.diff_downscale == 0.25
     assert vision.baseline_every_s == 30
     assert vision.attributes.min_saturation == 60
+    assert vision.attributes.central_fraction == 0.5
+    assert vision.attributes.black_max_value == 45
+    assert vision.attributes.white_min_value == 200
     assert set(vision.zones) == {"main_gate", "dock", "perimeter_fence"}
     assert vision.captioner.events == [
         "new_track",
@@ -68,8 +71,11 @@ def test_vision_block_is_optional(tmp_path, config_path):
     data = copy.deepcopy(_raw(config_path))
     data.pop("vision")
     cfg = load_config(_write(tmp_path, data))
-    assert cfg.vision.sample_fps == 2
+    assert cfg.vision.tracking_fps == 10
     assert cfg.vision.attributes.min_saturation == 60
+    assert cfg.vision.attributes.central_fraction == 0.5
+    assert cfg.vision.attributes.black_max_value == 45
+    assert cfg.vision.attributes.white_min_value == 200
 
 
 def test_vision_zone_must_be_normalised(tmp_path, config_path):
@@ -86,6 +92,15 @@ def test_vision_zone_needs_three_vertices(tmp_path, config_path):
     with pytest.raises(ConfigError) as excinfo:
         load_config(_write(tmp_path, data))
     assert "at least 3" in str(excinfo.value)
+
+
+def test_vision_attribute_value_bands_must_be_ordered(tmp_path, config_path):
+    data = copy.deepcopy(_raw(config_path))
+    data["vision"]["attributes"]["black_max_value"] = 210
+    data["vision"]["attributes"]["white_min_value"] = 200
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    assert "black_max_value" in str(excinfo.value)
 
 
 def test_unknown_key_is_rejected(tmp_path, config_path):

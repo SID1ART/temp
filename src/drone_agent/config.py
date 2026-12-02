@@ -473,8 +473,23 @@ class CaptionerConfig(_Base):
 class AttributesConfig(_Base):
     """Attribute extraction settings; consumed by ``vision/attributes.py``."""
 
-    #: HSV saturation runs 0-255 in OpenCV; below this a crop counts as grey.
+    #: HSV saturation runs 0-255 in OpenCV; at or above this a pixel is chromatic.
     min_saturation: float = Field(default=60, ge=0, le=255)
+    #: Fraction of the box taken from its centre, so the border background does
+    #: not vote on the colour.
+    central_fraction: float = Field(default=0.5, gt=0, le=1)
+    #: Achromatic bands: value <= black_max is black, value >= white_min is
+    #: white, and the values in between are grey.
+    black_max_value: float = Field(default=45, ge=0, le=255)
+    white_min_value: float = Field(default=200, ge=0, le=255)
+
+    @model_validator(mode="after")
+    def _value_bands_ordered(self) -> AttributesConfig:
+        if self.black_max_value >= self.white_min_value:
+            raise ValueError(
+                "vision.attributes.black_max_value must be below white_min_value"
+            )
+        return self
 
 
 class VisionTelemetryConfig(_Base):
@@ -526,7 +541,7 @@ class VisionConfig(_Base):
     """
 
     video: Path = Path("data/clip.mp4")
-    sample_fps: float = Field(default=2, gt=0)
+    tracking_fps: float = Field(default=10, gt=0)
     diff_threshold: float = Field(default=12, ge=0, le=255)
     diff_downscale: float = Field(default=0.25, gt=0, le=1)
     baseline_every_s: float = Field(default=30, gt=0)

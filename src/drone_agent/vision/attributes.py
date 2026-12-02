@@ -13,8 +13,10 @@ pretending to be one.
 
 The type words mirror the simulator's labels (``truck``, ``van``, ``person`` …)
 and the make table mirrors its attribute vocabulary (``ford f150``,
-``delivery van``) plus common manufacturers. Neither is a threshold: the only
-tunable here is ``vision.attributes.min_saturation``.
+``delivery van``) plus common manufacturers. Those tables are vocabulary, not
+thresholds; the tunables — saturation floor, central fraction and the
+black/white value bands — all live under ``vision.attributes`` in
+``config.yaml``.
 """
 
 from __future__ import annotations
@@ -52,29 +54,55 @@ _HUE_RANGES: tuple[tuple[float, float, str], ...] = (
 _RED_WRAP_HUE = 170.0
 
 
-def dominant_color(crop: np.ndarray, *, min_saturation: float) -> str | None:
-    """Name the dominant colour of a BGR crop, or ``None`` if it has none.
+def dominant_color(
+    crop: np.ndarray,
+    *,
+    min_saturation: float,
+    central_fraction: float,
+    black_max_value: float,
+    white_min_value: float,
+) -> str | None:
+    """Name the dominant colour of the central region of a BGR crop.
 
-    Only pixels whose HSV saturation reaches ``min_saturation`` are considered,
-    so a grey wall or a white van returns ``None`` rather than a fabricated
-    colour. The median hue of those pixels is mapped to a single vocabulary
-    word, with the red band unwrapped first so red does not average into blue.
+    Only the middle ``central_fraction`` of the box is sampled, because the
+    edges of a detector box usually contain background. Pixels whose HSV
+    saturation reaches ``min_saturation`` are chromatic: their median hue is
+    mapped to a palette word, with the red band unwrapped first so red does not
+    average into blue. If no pixel is saturated enough, the crop is achromatic
+    and classified by its median value: ``black`` at or below
+    ``black_max_value``, ``white`` at or above ``white_min_value``, and ``grey``
+    in between.
 
     Args:
         crop: an ``(H, W, 3)`` ``uint8`` BGR image, as OpenCV decodes it.
         min_saturation: HSV saturation floor, ``0-255`` (from
             ``vision.attributes.min_saturation``).
+        central_fraction: fraction of the box taken from its centre,
+            ``(0, 1]`` (from ``vision.attributes.central_fraction``).
+        black_max_value: achromatic value at or below which the crop is
+            ``black`` (from ``vision.attributes.black_max_value``).
+        white_min_value: achromatic value at or above which the crop is
+            ``white`` (from ``vision.attributes.white_min_value``).
 
     Returns:
         One of ``red``, ``orange``, ``yellow``, ``green``, ``teal``, ``blue``,
-        ``purple``, ``pink``, or ``None`` when no pixel is saturated enough.
+        ``purple``, ``pink``, ``white``, ``grey`` or ``black``; ``None`` for an
+        empty or missing crop.
 
     Raises:
-        ValueError: ``crop`` is not a three-channel ``uint8`` image or
-            ``min_saturation`` is outside ``0-255``.
+        ValueError: the crop is not a three-channel ``uint8`` image, or a band
+            is out of range or inconsistent.
     """
     if not 0.0 <= min_saturation <= 255.0:
         raise ValueError("min_saturation must be within 0-255")
+    if not 0.0 < central_fraction <= 1.0:
+        raise ValueError("central_fraction must be within (0, 1]")
+    if not 0.0 <= black_max_value <= 255.0:
+        raise ValueError("black_max_value must be within 0-255")
+    if not 0.0 <= white_min_value <= 255.0:
+        raise ValueError("white_min_value must be within 0-255")
+    if black_max_value >= white_min_value:
+        raise ValueError("black_max_value must be below white_min_value")
 
     if crop is None or crop.size == 0:
         return None
@@ -83,18 +111,35 @@ def dominant_color(crop: np.ndarray, *, min_saturation: float) -> str | None:
     if crop.dtype != np.uint8:
         raise ValueError("crop must be uint8; convert the image before calling")
 
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    centre = _central_region(crop, central_fraction)
+    hsv = cv2.cvtColor(centre, cv2.COLOR_BGR2HSV)
+
     saturation = hsv[:, :, 1]
     mask = saturation >= min_saturation
-    if not np.any(mask):
-        return None
+    if np.any(mask):
+        hues = hsv[:, :, 0][mask].astype(np.float32)
+        wrapped = np.where(hues >= _RED_WRAP_HUE, hues - 180.0, hues)
+        hue = float(np.median(wrapped))
+        if hue < 0.0:
+            hue += 180.0
+        return _hue_name(hue)
 
-    hues = hsv[:, :, 0][mask].astype(np.float32)
-    wrapped = np.where(hues >= _RED_WRAP_HUE, hues - 180.0, hues)
-    hue = float(np.median(wrapped))
-    if hue < 0.0:
-        hue += 180.0
-    return _hue_name(hue)
+    value = float(np.median(hsv[:, :, 2]))
+    if value <= black_max_value:
+        return "black"
+    if value >= white_min_value:
+        return "white"
+    return "grey"
+
+
+def _central_region(crop: np.ndarray, fraction: float) -> np.ndarray:
+    """Return the middle ``fraction`` of a crop, at least one pixel wide/tall."""
+    height, width = crop.shape[:2]
+    centre_h = max(1, round(height * fraction))
+    centre_w = max(1, round(width * fraction))
+    top = (height - centre_h) // 2
+    left = (width - centre_w) // 2
+    return crop[top : top + centre_h, left : left + centre_w]
 
 
 def _hue_name(hue: float) -> str:

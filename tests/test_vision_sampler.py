@@ -1,8 +1,12 @@
-"""Frame sampler: FPS decimation, difference gate, baseline clock and stats.
+"""Frame sampler: tracking-rate delivery, motion/baseline flags and stats.
 
-Every test writes a tiny real video and decodes it with OpenCV, so the gate
-logic is exercised through the same code path the pipeline uses. No models are
+Every test writes a tiny real video and decodes it with OpenCV, so the sampler
+is exercised through the same code path the pipeline uses. No models are
 downloaded and nothing touches the network.
+
+The key contract: detection and tracking receive **every** frame at
+``tracking_fps``. A stationary clip must therefore yield a continuous stream;
+the difference score only sets a ``motion`` flag, it never drops a frame.
 """
 
 from __future__ import annotations
@@ -69,12 +73,12 @@ def _collect(path: Path, cfg) -> tuple[list[SampledFrame], SamplerStats]:
     return frames, sampler.stats
 
 
-def test_fps_decimation_and_timestamps(tmp_path, cfg):
-    """30 fps sampled at 2 fps evaluates every 15th frame at index/fps time."""
+def test_tracking_fps_decimation_and_timestamps(tmp_path, cfg):
+    """30 fps tracked at 2 fps evaluates every 15th frame at index/fps time."""
     frames = [_solid(i * 4 % 256) for i in range(60)]
     path = _write_video(tmp_path, frames, fps=30.0)
     config = _with_vision(
-        cfg, sample_fps=2.0, diff_threshold=5.0, baseline_every_s=1000.0
+        cfg, tracking_fps=2.0, diff_threshold=5.0, baseline_every_s=1000.0
     )
 
     kept, stats = _collect(path, config)
@@ -83,95 +87,111 @@ def test_fps_decimation_and_timestamps(tmp_path, cfg):
     assert [frame.timestamp_s for frame in kept] == pytest.approx([0.0, 0.5, 1.0, 1.5])
     assert stats.source_fps == pytest.approx(30.0)
     assert stats.frames_read == 60
-    assert stats.frames_sampled == 4
-    assert stats.frames_kept == 4
-    assert stats.frames_skipped_diff == 0
+    assert stats.frames_tracked == 4
+    assert stats.frames_motion == 3  # every frame after the first changed
     assert stats.duration_s == pytest.approx(2.0)
 
 
-def test_identical_frames_are_skipped(tmp_path, cfg):
-    """The first frame is kept; the nine identical ones are dropped."""
+def test_stationary_clip_still_delivers_every_tracked_frame(tmp_path, cfg):
+    """A person who never moves must keep producing frames for the tracker."""
     path = _write_video(tmp_path, [_solid(40)] * 10, fps=10.0)
     config = _with_vision(
-        cfg, sample_fps=10.0, diff_threshold=1.0, baseline_every_s=1000.0
+        cfg, tracking_fps=10.0, diff_threshold=1.0, baseline_every_s=1000.0
     )
 
     kept, stats = _collect(path, config)
 
-    assert len(kept) == 1
-    assert kept[0].index == 0
-    assert kept[0].is_baseline is True
+    assert [frame.index for frame in kept] == list(range(10))
+    assert all(frame.motion is False for frame in kept)
     assert stats.frames_read == 10
-    assert stats.frames_sampled == 10
-    assert stats.frames_kept == 1
-    assert stats.frames_skipped_diff == 9
+    assert stats.frames_tracked == 10
+    assert stats.frames_motion == 0
 
 
-def test_baseline_frame_is_retained_even_when_nothing_moves(tmp_path, cfg):
-    """A baseline is forced every 0.5 s despite zero frame difference."""
-    path = _write_video(tmp_path, [_solid(40)] * 10, fps=10.0)
+def test_motion_flag_is_set_on_change_but_never_drops_a_frame(tmp_path, cfg):
+    """Only the black-to-white transition is motion; all ten frames arrive."""
+    frames = [_solid(0)] * 5 + [_solid(255)] * 5
+    path = _write_video(tmp_path, frames, fps=10.0)
     config = _with_vision(
-        cfg, sample_fps=10.0, diff_threshold=1.0, baseline_every_s=0.5
+        cfg, tracking_fps=10.0, diff_threshold=10.0, baseline_every_s=1000.0
     )
 
     kept, stats = _collect(path, config)
 
-    assert [frame.index for frame in kept] == [0, 5]
-    assert [frame.timestamp_s for frame in kept] == pytest.approx([0.0, 0.5])
-    assert all(frame.is_baseline for frame in kept)
-    assert stats.frames_kept == 2
-    assert stats.frames_skipped_diff == 8
+    assert [frame.index for frame in kept] == list(range(10))
+    assert [frame.motion for frame in kept] == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+    assert stats.frames_tracked == 10
+    assert stats.frames_motion == 1
 
 
-def test_change_above_threshold_is_kept(tmp_path, cfg):
-    """A large change is kept even when no baseline is due."""
+def test_baseline_clock_marks_frames_without_dropping_any(tmp_path, cfg):
+    """A baseline is flagged every 0.5 s; every frame is still delivered."""
+    path = _write_video(tmp_path, [_solid(40)] * 10, fps=10.0)
+    config = _with_vision(
+        cfg, tracking_fps=10.0, diff_threshold=1.0, baseline_every_s=0.5
+    )
+
+    kept, stats = _collect(path, config)
+
+    assert [frame.index for frame in kept] == list(range(10))
+    assert [frame.is_baseline for frame in kept] == [
+        True,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+    assert stats.frames_tracked == 10
+
+
+def test_stats_are_consistent_and_caption_counter_adds_up(tmp_path, cfg):
     frames = [_solid(0)] * 5 + [_solid(255)] * 5
     path = _write_video(tmp_path, frames, fps=10.0)
     config = _with_vision(
-        cfg, sample_fps=10.0, diff_threshold=10.0, baseline_every_s=1000.0
+        cfg, tracking_fps=10.0, diff_threshold=10.0, baseline_every_s=1000.0
     )
 
-    kept, _ = _collect(path, config)
+    kept, stats = _collect(path, config)
 
-    assert [frame.index for frame in kept] == [0, 5]
-    assert [frame.is_baseline for frame in kept] == [True, False]
-    assert kept[0].diff_score is None
-    assert kept[1].diff_score is not None
-    assert kept[1].diff_score > 10.0
+    assert stats.frames_tracked == len(kept)
+    assert stats.frames_motion <= stats.frames_tracked
+    assert stats.frames_read >= stats.frames_tracked
+    assert stats.frames_captioned == 0
 
-
-def test_stats_are_consistent_and_sent_to_vlm_is_tracked(tmp_path, cfg):
-    """Sampled frames split into kept plus skipped, and the VLM counter adds up."""
-    frames = [_solid(0)] * 5 + [_solid(255)] * 5
-    path = _write_video(tmp_path, frames, fps=10.0)
-    config = _with_vision(
-        cfg, sample_fps=10.0, diff_threshold=10.0, baseline_every_s=1000.0
-    )
-
-    _, stats = _collect(path, config)
-
-    assert stats.frames_sampled == stats.frames_kept + stats.frames_skipped_diff
-    assert stats.frames_read >= stats.frames_sampled
-    assert stats.frames_sent_to_vlm == 0
-
-    stats.mark_sent_to_vlm(2)
-    assert stats.frames_sent_to_vlm == 2
+    stats.mark_captioned(2)
+    assert stats.frames_captioned == 2
     with pytest.raises(ValueError):
-        stats.mark_sent_to_vlm(-1)
+        stats.mark_captioned(-1)
 
 
 def test_sampler_is_single_pass_and_context_manager_closes(tmp_path, cfg):
     """Iterating twice yields nothing the second time; the context manager closes."""
     path = _write_video(tmp_path, [_solid(20)] * 3, fps=10.0)
     config = _with_vision(
-        cfg, sample_fps=10.0, diff_threshold=1.0, baseline_every_s=1000.0
+        cfg, tracking_fps=10.0, diff_threshold=1.0, baseline_every_s=1000.0
     )
 
     with FrameSampler(path, config) as sampler:
         first = list(sampler)
         second = list(sampler)
 
-    assert len(first) == 1
+    assert len(first) == 3
     assert second == []
 
 
@@ -180,9 +200,9 @@ def test_missing_video_raises_file_not_found(tmp_path, cfg):
         FrameSampler(tmp_path / "does-not-exist.mp4", cfg)
 
 
-def test_sampler_rejects_a_non_positive_sample_fps(tmp_path, cfg):
+def test_sampler_rejects_a_non_positive_tracking_fps(tmp_path, cfg):
     path = _write_video(tmp_path, [_solid(10)] * 2, fps=10.0)
     # ``model_copy`` skips validation, so this proves the sampler's own guard.
-    config = _with_vision(cfg, sample_fps=0.0)
-    with pytest.raises(ValueError, match="sample_fps"):
+    config = _with_vision(cfg, tracking_fps=0.0)
+    with pytest.raises(ValueError, match="tracking_fps"):
         FrameSampler(path, config)

@@ -17,7 +17,18 @@ from drone_agent.vision.attributes import (  # noqa: E402 - after importorskip
 
 pytestmark = pytest.mark.vision
 
-MIN_SATURATION = 60.0
+#: Defaults mirror ``config.yaml``; each test can override one band.
+DEFAULT_COLOUR = {
+    "min_saturation": 60.0,
+    "central_fraction": 0.5,
+    "black_max_value": 45.0,
+    "white_min_value": 200.0,
+}
+
+
+def _dom(crop, **overrides):
+    params = {**DEFAULT_COLOUR, **overrides}
+    return dominant_color(crop, **params)
 
 
 def _solid_bgr(bgr: tuple[int, int, int], size: int = 8) -> np.ndarray:
@@ -42,19 +53,45 @@ def _hsv(hue: int, saturation: int, value: int, size: int = 8) -> np.ndarray:
         ((0, 255, 255), "yellow"),
     ],
 )
-def test_dominant_color_names_solid_crops(bgr, expected):
-    assert dominant_color(_solid_bgr(bgr), min_saturation=MIN_SATURATION) == expected
+def test_dominant_color_names_solid_chromatic_crops(bgr, expected):
+    assert _dom(_solid_bgr(bgr)) == expected
 
 
-def test_grey_crop_has_no_confident_colour():
-    assert dominant_color(_solid_bgr((128, 128, 128)), min_saturation=MIN_SATURATION) is None
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, "black"),
+        (45, "black"),
+        (46, "grey"),
+        (128, "grey"),
+        (199, "grey"),
+        (200, "white"),
+        (255, "white"),
+    ],
+)
+def test_dominant_color_names_achromatic_crops_by_value(value, expected):
+    assert _dom(_solid_bgr((value, value, value))) == expected
 
 
-def test_min_saturation_is_honoured():
-    """The same crop is grey at a high floor and blue at a low one."""
-    crop = _hsv(hue=120, saturation=30, value=200)
-    assert dominant_color(crop, min_saturation=60.0) is None
-    assert dominant_color(crop, min_saturation=20.0) == "blue"
+def test_value_bands_are_configurable():
+    """The same grey crop is white or grey depending on the configured band."""
+    crop = _solid_bgr((180, 180, 180))
+    assert _dom(crop) == "grey"
+    assert _dom(crop, white_min_value=170.0) == "white"
+
+
+def test_only_the_central_region_of_the_box_is_sampled():
+    """A blue border around a red centre must report red."""
+    crop = _solid_bgr((255, 0, 0), size=20)  # blue border
+    crop[5:15, 5:15] = (0, 0, 255)  # red centre, exactly the middle 50%
+    assert _dom(crop) == "red"
+
+
+def test_min_saturation_selects_chromatic_or_achromatic():
+    """A pale blue is blue when the floor is low and grey when it is high."""
+    crop = _hsv(hue=120, saturation=30, value=120)
+    assert _dom(crop, min_saturation=20.0) == "blue"
+    assert _dom(crop, min_saturation=60.0) == "grey"
 
 
 def test_red_wraps_around_the_hue_circle():
@@ -62,24 +99,32 @@ def test_red_wraps_around_the_hue_circle():
     left = _hsv(hue=178, saturation=255, value=255)
     right = _hsv(hue=2, saturation=255, value=255)
     crop = np.concatenate([left, right], axis=1)
-    assert dominant_color(crop, min_saturation=MIN_SATURATION) == "red"
+    assert _dom(crop) == "red"
 
 
 def test_empty_and_missing_crops_return_none():
-    assert dominant_color(None, min_saturation=MIN_SATURATION) is None
+    assert _dom(None) is None
     empty = np.zeros((0, 0, 3), dtype=np.uint8)
-    assert dominant_color(empty, min_saturation=MIN_SATURATION) is None
+    assert _dom(empty) is None
 
 
 def test_invalid_crops_raise():
     with pytest.raises(ValueError, match="three channels"):
-        dominant_color(np.zeros((4, 4), dtype=np.uint8), min_saturation=MIN_SATURATION)
+        _dom(np.zeros((4, 4), dtype=np.uint8))
     with pytest.raises(ValueError, match="uint8"):
-        dominant_color(
-            np.zeros((4, 4, 3), dtype=np.float32), min_saturation=MIN_SATURATION
-        )
+        _dom(np.zeros((4, 4, 3), dtype=np.float32))
+
+
+def test_invalid_bands_raise():
+    red = _solid_bgr((0, 0, 255))
     with pytest.raises(ValueError, match="min_saturation"):
-        dominant_color(_solid_bgr((0, 0, 255)), min_saturation=300)
+        _dom(red, min_saturation=300)
+    with pytest.raises(ValueError, match="central_fraction"):
+        _dom(red, central_fraction=0)
+    with pytest.raises(ValueError, match="central_fraction"):
+        _dom(red, central_fraction=1.5)
+    with pytest.raises(ValueError, match="black_max_value"):
+        _dom(red, black_max_value=200, white_min_value=100)
 
 
 def test_parses_a_named_make_and_type():

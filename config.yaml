@@ -109,11 +109,13 @@ benchmark:
 vision:
   video: data/clip.mp4            # source clip (put your own file here)
 
-  # Frame sampler: FPS decimation, frame-difference gate and baseline clock.
-  sample_fps: 2                   # brief: sample 1-2 fps
-  diff_threshold: 12              # mean abs grey difference (0-255) that counts as "changed"
+  # Frame sampler: tracking-rate decimation, per-frame motion flag and baseline
+  # clock. Detection/ByteTrack receives every tracked frame, ungated; motion and
+  # baseline are flags used later to choose captioning candidates.
+  tracking_fps: 10                # detection + ByteTrack frame rate, ungated
+  diff_threshold: 12              # mean abs grey difference (0-255) that marks a frame as motion
   diff_downscale: 0.25            # downscale before the difference; 1.0 = full resolution
-  baseline_every_s: 30            # keep one frame every N seconds even when nothing moved
+  baseline_every_s: 30            # flag one frame every N seconds even when nothing moved
 
   detector:                       # Phase 3b
     weights: yolo26n.pt
@@ -146,7 +148,10 @@ vision:
     events: [new_track, zone_entry, dwell_threshold, baseline]
 
   attributes:                     # Phase 3a
-    min_saturation: 60            # HSV saturation (0-255) below which a crop is "grey"
+    min_saturation: 60            # HSV saturation (0-255) at/above which a pixel is chromatic
+    central_fraction: 0.5         # fraction of the box sampled from its centre (avoids background)
+    black_max_value: 45           # achromatic value (0-255) at/below which a crop is "black"
+    white_min_value: 200          # achromatic value (0-255) at/above which a crop is "white"
 
   telemetry:                      # Phase 3d: deterministic synthetic telemetry for clips
     start: "2026-12-02T00:00:00Z"
