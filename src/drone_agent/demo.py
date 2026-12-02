@@ -69,6 +69,14 @@ def _banner(console: Console, step: int, total: int, title: str) -> None:
     console.rule(f"[bold]STEP {step}/{total} - {title}[/bold]", characters="=")
 
 
+def _table(*columns: str) -> Table:
+    """Create a table with the given column names."""
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for column in columns:
+        table.add_column(column)
+    return table
+
+
 def _pause(seconds: float) -> None:
     if seconds > 0:
         time.sleep(seconds)
@@ -614,3 +622,58 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
         )
 
     return counts
+
+
+def run_benchmark_demo(cfg: AppConfig, console: Console, *, fast: bool = False) -> dict:
+    """Run the benchmark demo: synthetic frames at three scales.
+
+    This uses the hashing embedder (deterministic, no model download) and
+    prints insert/index/query latency tables for 10k, 50k and 100k frames.
+    """
+    from .benchmark import format_results, run_benchmark
+
+    def pause() -> None:
+        _pause(0.0 if fast else cfg.demo.pause_seconds)
+
+    total = 3
+    console.print()
+
+    _banner(console, 1, total, "Generate & insert 10k frames")
+    console.print("[dim]uses hashing embedder; no model download[/dim]")
+    results = run_benchmark(cfg)
+    pause()
+
+    _banner(console, 2, total, "Results at 10k / 50k / 100k")
+    for r in results:
+        console.print(f"[bold]{r.frames:,} frames[/bold]")
+        table = _table("metric", "value")
+        table.add_row("insert ms/batch", f"{r.insert_ms_per_batch:.1f}")
+        table.add_row("index ms/batch", f"{r.index_ms_per_batch:.1f}")
+        table.add_row(
+            "time query (p50/p95/mean ms)",
+            f"{r.time_query.p50_ms:.1f}/{r.time_query.p95_ms:.1f}/{r.time_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "object query (p50/p95/mean ms)",
+            f"{r.object_query.p50_ms:.1f}/{r.object_query.p95_ms:.1f}/{r.object_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "fts query (p50/p95/mean ms)",
+            f"{r.fts_query.p50_ms:.1f}/{r.fts_query.p95_ms:.1f}/{r.fts_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "knn query (p50/p95/mean ms)",
+            f"{r.knn_query.p50_ms:.1f}/{r.knn_query.p95_ms:.1f}/{r.knn_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "hybrid query (p50/p95/mean ms)",
+            f"{r.hybrid_query.p50_ms:.1f}/{r.hybrid_query.p95_ms:.1f}/{r.hybrid_query.mean_ms:.1f}",
+        )
+        console.print(table)
+        console.print()
+    pause()
+
+    _banner(console, 3, total, "Markdown for docs/BENCHMARK.md")
+    console.print(format_results(results))
+
+    return {"frames_tested": sum(r.frames for r in results)}

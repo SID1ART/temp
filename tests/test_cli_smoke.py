@@ -124,7 +124,7 @@ def test_unknown_demo_scenario_is_an_error(cli_config):
 
 
 def test_unimplemented_commands_exit_with_status_two(cli_config):
-    for args in (("benchmark",),):
+    for args in ():
         result = _invoke(cli_config, *args)
         assert result.exit_code == 2, args
         assert "not implemented yet" in result.output

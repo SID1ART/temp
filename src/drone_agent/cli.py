@@ -24,6 +24,7 @@ from rich.table import Table
 
 from . import demo as demo_module
 from .agent import LLMNotConfigured, ask, build_tools
+from .benchmark import format_results, run_benchmark
 from .config import AppConfig, ConfigError, load_config, parse_time_window
 from .db import (
     connect,
@@ -417,10 +418,12 @@ def demo(
         demo_module.run_video_demo(
             cfg, console, fast=fast, pause_seconds=pause, template=template
         )
+    elif scenario == "benchmark":
+        demo_module.run_benchmark_demo(cfg, console, fast=fast)
     else:
         console.print(
             f"[red]unknown scenario {scenario!r}[/red] "
-            "(available: pipeline, search-agent, video)"
+            "(available: pipeline, search-agent, video, benchmark)"
         )
         raise typer.Exit(2)
 
@@ -652,9 +655,60 @@ def process_video(
 
 
 @app.command()
-def benchmark() -> None:
-    """Run the scalability benchmark (not implemented yet)."""
-    _not_yet("benchmark")
+def benchmark(
+    config: Path | None = ConfigOption,
+) -> None:
+    """Run the scalability benchmark: synthetic frames with 384-d vectors.
+
+    Measures insert, index and query latency (p50/p95) for time, object,
+    FTS, KNN and hybrid queries at the configured frame counts.
+    """
+    cfg = _cfg(config)
+
+    console.print("[bold]Running benchmark...[/bold]")
+    console.print(f"[dim]frame counts: {cfg.benchmark.frame_counts}[/dim]")
+    console.print(f"[dim]batch size: {cfg.benchmark.batch_size}[/dim]")
+    console.print(f"[dim]repeats per query: {cfg.benchmark.repeats}[/dim]")
+    console.print()
+
+    try:
+        results = run_benchmark(cfg)
+    except Exception as exc:
+        console.print(f"[red]benchmark failed:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+    # Print results
+    for r in results:
+        console.print(f"[bold]{r.frames:,} frames[/bold]")
+        table = _table("metric", "value")
+        table.add_row("insert ms/batch", f"{r.insert_ms_per_batch:.1f}")
+        table.add_row("index ms/batch", f"{r.index_ms_per_batch:.1f}")
+        table.add_row(
+            "time query (p50/p95/mean ms)",
+            f"{r.time_query.p50_ms:.1f}/{r.time_query.p95_ms:.1f}/{r.time_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "object query (p50/p95/mean ms)",
+            f"{r.object_query.p50_ms:.1f}/{r.object_query.p95_ms:.1f}/{r.object_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "fts query (p50/p95/mean ms)",
+            f"{r.fts_query.p50_ms:.1f}/{r.fts_query.p95_ms:.1f}/{r.fts_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "knn query (p50/p95/mean ms)",
+            f"{r.knn_query.p50_ms:.1f}/{r.knn_query.p95_ms:.1f}/{r.knn_query.mean_ms:.1f}",
+        )
+        table.add_row(
+            "hybrid query (p50/p95/mean ms)",
+            f"{r.hybrid_query.p50_ms:.1f}/{r.hybrid_query.p95_ms:.1f}/{r.hybrid_query.mean_ms:.1f}",
+        )
+        console.print(table)
+        console.print()
+
+    # Also print markdown for docs
+    console.print("[dim]Markdown for docs/BENCHMARK.md:[/dim]")
+    console.print(format_results(results))
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised through the console script
