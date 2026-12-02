@@ -92,3 +92,10 @@ which is distributed under **AGPL-3.0**, and its YOLO model weights are subject
 to the same terms. This matters if you plan to redistribute or host the
 prototype as a service; review the licence before doing so. `supervision` is
 MIT-licensed.
+
+Captioning uses [SmolVLM2](https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct),
+which is **Apache-2.0** licensed. `microsoft/Florence-2-base` is **MIT**
+licensed but is not usable with the transformers 5.x stack this project runs on
+(its remote code expects a 4.x config field); it is configured only for
+reference and the comparison falls back to SmolVLM2-256M. Model weights are
+downloaded at first use and are not redistributed with this repository.

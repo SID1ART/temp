@@ -14,11 +14,15 @@ Pillow>=10.0,<12
 ultralytics>=8.2,<9
 supervision>=0.21,<1
 
-# VLM captioning (SmolVLM2-500M primary; Qwen2.5-VL-3B / Florence-2 comparison)
+# VLM captioning (SmolVLM2-500M primary, SmolVLM2-256M comparison).
+# Florence-2 is not usable with transformers 5.x (its remote code reads
+# ``forced_bos_token_id`` from the language config); see docs/RESEARCH_NOTES.md.
 transformers>=4.45,<5
 accelerate>=0.30,<2
 sentencepiece>=0.2,<1
 protobuf>=4.25,<6
+num2words>=0.5,<1             # required by the SmolVLM2 processor
+psutil>=5.9,<8                # caption latency/memory reporting
 
 # torch is intentionally not pinned here: install the build that matches your
 # platform (CPU wheel for laptops, CUDA wheel on a GPU box / Colab).

@@ -758,3 +758,159 @@ later entries. These are caption triggers, not alerts.
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+
+## Phase 3c - captioner, template fallback, cache and model comparison
+
+### Generated
+
+**Goal of the phase:** attach a caption to every sampled frame without making a
+rule decision. Frames selected by a detector event, by motion or by the baseline
+clock get a real VLM caption when the caption budget allows; every other frame
+gets a deterministic template caption built from the detections. The model is
+never called for a template frame, captions are cached on disk by video hash,
+model, revision, prompt and frame index, and the captioner measures its own
+latency and peak memory.
+
+**Files created**
+
+- `src/drone_agent/vision/captioner.py` - `Caption`, `CaptionPlan`,
+  `CaptionerStats`, `CaptionCache`, `Captioner`, the `CaptionBackend`
+  protocol, `SmolVLMCaptioner`, `Florence2Captioner`, `template_caption`,
+  `caption_attributes` and `build_backend`.
+- `tests/test_vision_captioner.py` - 30 offline tests with a fake backend and a
+  deterministic clock/RSS reader.
+- `tests/test_compare_selection.py` - 6 offline tests for the comparison frame
+  selector.
+- `scripts/diff_report.py` - per-frame frame-difference report and threshold
+  proposal.
+- `scripts/caption_smoke.py` - manual one-model, one-frame smoke test.
+- `scripts/compare_captioners.py` - per-model subprocess comparison and
+  `docs/MODEL_COMPARISON.md` writer.
+- `docs/MODEL_COMPARISON.md` - provisional comparison report (the official run
+  is deferred until the final clip is in `data/clips/`).
+
+**Files changed**
+
+- `config.yaml` - new captioner keys: `backend`, pinned `model_revision`,
+  `fallback_*`, `comparison_*`, `allow_remote_code`, `max_captions`,
+  `expected_latency_s`, `max_caption_minutes`, `cache_dir`, `vehicle_labels`,
+  and `motion` added to `events`. `diff_threshold` lowered from 12 to 3
+  (provisional).
+- `src/drone_agent/config.py` - `CaptionEvent` gains `motion`;
+  `CaptionerConfig` gains the new fields and validation; `cache_dir` is
+  resolved relative to the config file.
+- `src/drone_agent/vision/sampler.py` - `SampledFrame.diff_score` is now
+  exposed (default 0.0) so the raw difference can be logged.
+- `src/drone_agent/vision/__init__.py` - lazy exports for the captioner names.
+- `tests/test_vision_sampler.py`, `tests/test_config.py` - new assertions.
+- `requirements-vision.txt` - `num2words` and `psutil` added.
+- `README.md` - SmolVLM2 (Apache-2.0) and Florence-2 (MIT) licence notes.
+- `docs/RESEARCH_NOTES.md` - smoke outcome and pinned revisions.
+- `.gitignore` - `data/cache/` and `data/clips/`.
+- `docs/AI_USAGE_LOG.md` - this entry.
+
+**Model smoke (2026-12-02, CPU, Python 3.12.5, torch 2.15.0+cpu,
+transformers 5.24.1)**
+
+| model | revision | load (s) | first caption (s) | steady caption (s) | peak RSS (MB) | result |
+|---|---|---|---|---|---|---|
+| `microsoft/Florence-2-base` | `5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac` | - | - | - | - | **failed to load** |
+| `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` | `4cde9d208e19519c36917aa170fffc7e381aa0ad` | 23.7 | 24.7 | 22.9 | 1573 | usable |
+| `HuggingFaceTB/SmolVLM2-256M-Video-Instruct` | `9cda5c165b28c68a52e9bb542d2b89f0f6963709` | 19.3 | 17.5 | 16.2 | 1136 | usable |
+
+Florence-2-base fails with
+`AttributeError: 'Florence2LanguageConfig' object has no attribute 'forced_bos_token_id'`:
+its remote code targets transformers 4.x and this machine runs 5.24.1.
+Downgrading transformers would risk the SmolVLM2 path, so the agreed fallback
+is used: the comparison pair is SmolVLM2-500M vs SmolVLM2-256M and the pipeline
+default stays SmolVLM2-500M until the author's manual labels decide. The
+Florence revision is recorded above and in the config for reference only;
+`allow_remote_code` stays `false`.
+
+**Frame-difference calibration (provisional)**
+
+`scripts/diff_report.py --video data/clip.mp4` logged 21 tracked frames. The
+20 comparable scores were min 3.34, p10 3.37, p50 3.52, p90 3.74, max 4.09.
+With the old `diff_threshold: 12` no frame was motion; with 3 every comparable
+frame is motion, and with 4 only one is. Because this clip is a short demo
+street clip rather than drone footage, `diff_threshold: 3.0` is marked
+**PROVISIONAL** in `config.yaml`; it must be re-run with `diff_report.py` on
+the author's real clip before being treated as calibrated.
+
+**Budget and cache**
+
+- `max_captions` caps real VLM calls only. Ambient triggers (`motion`,
+  `baseline`) may use at most half of the cap; event triggers
+  (`new_track`, `zone_entry`, `dwell_threshold`) use the remainder. Once a
+  bucket is exhausted the frame gets a template caption.
+- `plan()` is called before decoding with `ceil(duration_s * tracking_fps)`;
+  it reports `upper_bound`, `planned`, `estimated_s` and `over_budget`, and
+  warns without aborting when the estimate exceeds `max_caption_minutes`.
+- The in-process cache is a `dict[int, Caption]`; the persistent cache is
+  `data/cache/captions.json` (gitignored), keyed by
+  `sha256(video) | model | revision | prompt | frame`. Template captions are
+  never stored. Writes are atomic.
+- Decoding is greedy (`do_sample=False`, `num_beams=1`) inside
+  `torch.inference_mode()`, with a fixed `max_new_tokens` and a fixed prompt.
+  Empty model output falls back to the template caption and returns the
+  reserved budget slot.
+
+**Attributes**
+
+`parse_make_and_type` is applied to the real caption, but the parsed
+`make`/`type` are attached only when the primary object's label is in
+`vision.captioner.vehicle_labels`. A person is never turned into a truck by a
+caption that mentions one. Missing make stays absent, never `""`.
+
+**Commands run**
+
+```text
+python scripts/caption_smoke.py --model microsoft/Florence-2-base \
+  --revision 5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac --allow-remote-code
+python scripts/caption_smoke.py \
+  --model HuggingFaceTB/SmolVLM2-500M-Video-Instruct \
+  --revision 4cde9d208e19519c36917aa170fffc7e381aa0ad
+python scripts/caption_smoke.py \
+  --model HuggingFaceTB/SmolVLM2-256M-Video-Instruct \
+  --revision 9cda5c165b28c68a52e9bb542d2b89f0f6963709
+python scripts/diff_report.py --video data/clip.mp4
+python scripts/compare_captioners.py --video data/clip.mp4 --frames 4 \
+  --out data/output/MODEL_COMPARISON_provisional.md
+```
+
+**Comparison wiring check (provisional)**
+
+The first provisional run reported ~120 s per caption, about six times the
+smoke measurement. Cause: Ultralytics sets `OMP_NUM_THREADS=1` when the parent
+builds the YOLO detector, and the comparison workers inherited that variable,
+so torch ran single-threaded. `scripts/compare_captioners.py` now removes
+`OMP_NUM_THREADS`/`MKL_NUM_THREADS` from the worker environment. After the fix
+the same 4 demo frames measured:
+
+| model | mean latency (s) | p95 (s) | peak RSS (MB) |
+|---|---|---|---|
+| SmolVLM2-500M | 22.7 | 23.4 | 1669 |
+| SmolVLM2-256M | 18.7 | 19.5 | 1398 |
+
+This confirms the smoke numbers and makes the two-model comparison fair. The
+committed `docs/MODEL_COMPARISON.md` is marked **PROVISIONAL** and was produced
+from 4 frames of the demo clip; it has no-detection frames only when the clip
+actually contains any (the demo clip has detections on every frame).
+
+**Deferred to the author**
+
+The official comparison is a separate manual step once the real clip is in
+`data/clips/`:
+
+```text
+python scripts/compare_captioners.py --video data/clips/<clip>.mp4
+```
+
+`docs/MODEL_COMPARISON.md` is generated by that command; its `correct?` and
+`notes` columns are intentionally empty for manual labelling. The committed
+report is explicitly provisional and was produced from a small sample of the
+demo clip to prove the wiring.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->

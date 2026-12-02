@@ -139,13 +139,15 @@ vision:
   captioner:                      # Phase 3c
     backend: auto                 # auto | florence2 | smolvlm | template
     model: HuggingFaceTB/SmolVLM2-500M-Video-Instruct   # pipeline default
-    model_revision: null          # pin the commit once the model is downloaded
+    model_revision: 4cde9d208e19519c36917aa170fffc7e381aa0ad
     fallback_model: HuggingFaceTB/SmolVLM2-256M-Video-Instruct
-    fallback_revision: null
-    comparison_model: microsoft/Florence-2-base
-    comparison_revision: null     # pinned commit required before the comparison run
+    fallback_revision: 9cda5c165b28c68a52e9bb542d2b89f0f6963709
+    # Florence-2 is kept configured for reference but is not usable with
+    # transformers 5.x; the comparison pair is SmolVLM2-500M vs -256M.
+    comparison_model: HuggingFaceTB/SmolVLM2-256M-Video-Instruct
+    comparison_revision: 9cda5c165b28c68a52e9bb542d2b89f0f6963709
     comparison_fallback_model: HuggingFaceTB/SmolVLM2-256M-Video-Instruct
-    comparison_fallback_revision: null
+    comparison_fallback_revision: 9cda5c165b28c68a52e9bb542d2b89f0f6963709
     florence_task: "<MORE_DETAILED_CAPTION>"
     allow_remote_code: false      # Florence only; true requires a pinned revision
     max_new_tokens: 64
@@ -157,7 +159,7 @@ vision:
     dwell_threshold_s: null       # null -> reuse rules.loitering.dwell_seconds
     events: [new_track, zone_entry, dwell_threshold, motion, baseline]
     max_captions: 60              # real VLM calls; ambient (motion/baseline) <= 50%
-    expected_latency_s: 2.0       # measured on this machine; used for the upfront estimate
+    expected_latency_s: 23.0      # measured for SmolVLM2-500M on CPU; used for the upfront estimate
     max_caption_minutes: 20       # warn when the upfront estimate exceeds this
     cache_dir: data/cache         # persistent caption cache (gitignored)
     vehicle_labels: [car, motorcycle, bus, truck]  # may receive make/type from a caption
