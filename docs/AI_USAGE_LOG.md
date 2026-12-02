@@ -598,3 +598,163 @@ Phase 3 will read.
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+## Phase 3b — detection, ByteTrack tracking, zones and dwell events
+
+### Generated
+
+**Goal of the phase:** turn sampled frames into tracked objects and
+captioning-relevant events without making any security decision. The detector
+runs YOLO, lets Ultralytics ByteTrack assign ids, tests each box against the
+configured zone polygons with supervision, reads confirmed dwell, measures the
+dominant colour of the box crop, and emits `new_track`, `zone_entry` and
+`dwell_threshold` events. The rule engine remains the only place an alert is
+decided.
+
+**Files created**
+
+- `src/drone_agent/vision/detector.py` — `Detector`, `DetectorStats`,
+  `TrackedObject`, `VisionEvent`, `FrameDetections`.
+- `tests/test_vision_detector.py` — 22 offline tests with a fake YOLO model.
+- `scripts/detector_smoke.py` — manual real-weights run (not collected by
+  pytest).
+- `scripts/draw_zones.py` — save one frame with the configured polygons drawn.
+- `README.md` — install, commands, the detection-vs-rule confidence rationale,
+  frame-buffer scaling, and the Ultralytics AGPL-3.0 note.
+
+**Files changed**
+
+- `config.yaml` — `detector.conf: 0.30` with a comment explaining the recall
+  floor, and new `zone_max_absent_frames: 30`.
+- `src/drone_agent/config.py` — `DetectorConfig.conf` default 0.30,
+  `zone_max_absent_frames` field (`ge=1`).
+- `src/drone_agent/vision/__init__.py` — lazy exports for the new detector
+  names.
+- `tests/test_config.py` — default and `ge=1` validation for
+  `zone_max_absent_frames`.
+- `.gitignore` — `*.pt` and the fallback `data/*.jpg`.
+- `docs/RESEARCH_NOTES.md` — ultralytics and supervision rows marked
+  implemented, zone-absence semantics, frame-buffer note, installed versions.
+- `docs/AI_USAGE_LOG.md` — this entry.
+
+**Commands run**
+
+```text
+.venv/Scripts/python -m pip install "ultralytics==8.4.224" "supervision==0.32.3"
+.venv/Scripts/python -m pytest tests/test_vision_detector.py -q
+.venv/Scripts/python -m pytest tests/test_vision_detector.py tests/test_config.py -q
+.venv/Scripts/python -m pytest -m "not rules_core" -q
+.venv/Scripts/python -m pytest -m rules_core -q
+.venv/Scripts/python -m ruff check src tests scripts
+.venv/Scripts/python scripts/detector_smoke.py --video data/clip.mp4
+.venv/Scripts/python scripts/draw_zones.py --video data/clip.mp4 --time 1.0
+```
+
+**Results**
+
+- Installed `ultralytics==8.4.224`, `supervision==0.32.3`; torch stayed
+  `2.15.0+cpu`, numpy `2.5.5`, opencv `5.1.0`, Pillow `13.0.0`. Ultralytics
+  auto-installed `lap==0.5.14` on the first tracking run.
+- `pytest tests/test_vision_detector.py` — **22 passed**.
+- `pytest tests/test_vision_detector.py tests/test_config.py` — **44 passed**.
+- `pytest -m "not rules_core"` — **228 passed, 2 skipped, 14 deselected**
+  (was 205 before this phase).
+- `pytest -m rules_core` — **14 failed, 0 errors**, every one still a
+  `NotImplementedError` from an author-owned stub.
+- `ruff check src tests scripts` — all checks passed.
+- `rules.py` and `tests/test_rules.py` were not modified.
+
+**Real smoke run**
+
+Clip: `data/clip.mp4`, the Ultralytics `solutions_ci_demo.mp4` sample
+(62 frames, 30 fps, 640×360, 270,967 bytes), tracked at
+`vision.tracking_fps: 10` (21 tracked frames). Weights: `yolo26n.pt`,
+5,544,453 bytes, downloaded once and moved to `data/models/yolo26n.pt`.
+
+```text
+detector: frames=21 detections=402 untracked=0 tracks=27 new=27 zone_entries=3 dwell=0
+sampler:  read=62 tracked=21 motion=0 captioned=0
+events:   {'new_track': 27, 'zone_entry': 3}
+speed:    21 frames in 11.29s = 1.86 detection fps (CPU)
+versions: ultralytics=8.4.224 supervision=0.32.3 torch=2.15.0+cpu opencv=5.1.0 numpy=2.5.5
+```
+
+Zone entries landed at t=1.00 s (track 1, dock, dwell 0.10 s), t=1.30 s
+(track 23, dock, 0.10 s) and t=1.50 s (track 11, dock, 0.10 s). The clip is
+only ~2 s long, so no `dwell_threshold` event could fire (the default
+threshold is 45 s); the threshold path is covered by the synthetic tests. The
+`motion` flag stayed false across this clip, which is a sampler observation
+for Phase 3c to revisit, not a detector issue. The 1.86 fps figure includes
+first-call model warm-up.
+
+`scripts/draw_zones.py --time 1.0` wrote `data/output/zones_check.png`
+(frame 30, 640×360) with all three configured polygons and names drawn.
+
+**How the detector works**
+
+- Construction resolves `vision.detector.classes` (names) to the model's
+  numeric class ids through `model.names`; an unknown name raises `ValueError`
+  immediately instead of silently detecting nothing. It also logs a warning
+  when a zone named by the rules (`restricted_zone_entry.zones` plus the
+  optional vehicle gate zone) is absent from `vision.zones`.
+- `process(frame)` calls `model.track(...)` with `persist=True`,
+  `tracker="bytetrack.yaml"` and the configured conf/iou/imgsz/classes/device.
+  Boxes without a ByteTrack id are not emitted, because the project
+  `Detection` requires a track id; they are counted in `untracked`.
+- Zones are built once from the first frame's resolution by scaling the
+  normalised polygons and rounding to integer pixels. A resolution change
+  mid-stream raises rather than silently drawing zones in the wrong place.
+- Every configured `sv.PolygonZone` is triggered on every tracked frame,
+  including frames with no detections, so `max_absent_frames` can expire a
+  lost track. `time_in_zone` supplies confirmed dwell; `TrackedObject.zones`
+  and `dwell_s` keep only finite readings. `Detection.zone` is the first
+  confirmed zone in config order.
+- `dominant_color` runs on the clipped box crop with the Phase 3a central-crop
+  and achromatic-band settings. `to_detection()` prefixes the id with `V`
+  (`V7`), keeps the pixel colour over a caption colour, and merges caption
+  make/type attributes.
+- Objects sort by track id; events sort by `(track id, kind, zone config
+  order)`, so repeated runs are reproducible.
+
+**Event semantics**
+
+| Event | Emitted when | Dedupe |
+|---|---|---|
+| `new_track` | first frame a ByteTrack id is seen | once per id per run |
+| `zone_entry` | a known track's dwell becomes finite, or resets after a confirmed exit/long absence | once per stay |
+| `dwell_threshold` | confirmed dwell reaches `captioner.dwell_threshold_s`, or `rules.loitering.dwell_seconds` when that is null | once per (track, zone, stay); resets when dwell resets |
+
+A track first seen inside a zone gets `new_track` only; `zone_entry` is for
+later entries. These are caption triggers, not alerts.
+
+**Decisions recorded during this phase**
+
+- `vision.detector.conf` is 0.30, deliberately below `rules.min_confidence`
+  (0.60). The detector is a recall floor for the tracker; the rule gate is the
+  alert-precision gate. This is documented in `README.md`.
+- Track ids are prefixed `V` in the project model to avoid colliding with the
+  simulator's `T1`/`P1` ids if both sources share a database.
+- `zone_max_absent_frames` defaults to 30 to match ByteTrack's `track_buffer`.
+  Both are frame counts, so they scale with `tracking_fps`; the README says so.
+- Untracked boxes are dropped from `Detection` output and counted, because the
+  domain model cannot represent a track-less observation.
+- Dwell comes from supervision's public `time_in_zone` rather than a second
+  custom clock, so entry backdating and absence tolerance have one owner.
+- `scripts/draw_zones.py` is a calibration aid only; it does not feed the
+  pipeline.
+
+**Limitations**
+
+- The real smoke clip is a short street demo, not drone footage, and the
+  configured polygons are placeholders. It proves the wiring, ids, zone
+  entries and dwell readings, not zone calibration for the final video.
+- The detector is CPU-only in this run (~1.9 detection fps including warm-up).
+  A longer clip will be slow; GPU is available through `detector.device`.
+- Zone membership uses one anchor (`bottom_center` by default). A box whose
+  bottom centre sits on a polygon edge can flicker; `zone_min_crossing`
+  absorbs single-frame noise.
+- The detector does not caption, annotate, write to the database or touch the
+  CLI. Those arrive in Phases 3c–3e.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->

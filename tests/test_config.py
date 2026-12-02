@@ -76,6 +76,15 @@ def test_vision_block_is_optional(tmp_path, config_path):
     assert cfg.vision.attributes.central_fraction == 0.5
     assert cfg.vision.attributes.black_max_value == 45
     assert cfg.vision.attributes.white_min_value == 200
+    assert cfg.vision.zone_max_absent_frames == 30
+
+
+def test_vision_zone_max_absent_frames_must_be_positive(tmp_path, config_path):
+    data = copy.deepcopy(_raw(config_path))
+    data["vision"]["zone_max_absent_frames"] = 0
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    assert "zone_max_absent_frames" in str(excinfo.value)
 
 
 def test_vision_zone_must_be_normalised(tmp_path, config_path):

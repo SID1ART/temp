@@ -120,7 +120,7 @@ vision:
   detector:                       # Phase 3b
     weights: yolo26n.pt
     tracker: bytetrack.yaml       # Ultralytics' bundled ByteTrack config
-    conf: 0.25
+    conf: 0.30                    # recall floor for ByteTrack; rules.min_confidence (0.60) is the alert gate
     iou: 0.5
     imgsz: 640
     classes: [person, bicycle, car, motorcycle, bus, truck]
@@ -134,6 +134,7 @@ vision:
     perimeter_fence: [[0.60, 0.05], [0.95, 0.05], [0.95, 0.45], [0.60, 0.45]]
   zone_anchors: [bottom_center]   # which bbox point decides "inside"
   zone_min_crossing: 2            # consecutive observations before an entry/exit counts
+  zone_max_absent_frames: 30      # frames a track may miss before its zone stay resets; match ByteTrack track_buffer
 
   captioner:                      # Phase 3c
     model: HuggingFaceTB/SmolVLM2-500M-Video-Instruct

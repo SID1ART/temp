@@ -417,7 +417,9 @@ class DetectorConfig(_Base):
 
     weights: str = "yolo26n.pt"
     tracker: str = "bytetrack.yaml"
-    conf: float = Field(default=0.25, ge=0.0, le=1.0)
+    #: Detection recall floor. Deliberately below ``rules.min_confidence``: the
+    #: detector must keep tracks alive, and the rule gate decides what alerts.
+    conf: float = Field(default=0.30, ge=0.0, le=1.0)
     iou: float = Field(default=0.5, ge=0.0, le=1.0)
     imgsz: int = Field(default=640, ge=32)
     classes: list[str] = Field(
@@ -549,6 +551,10 @@ class VisionConfig(_Base):
     zones: dict[str, list[list[float]]] = Field(default_factory=_default_zones)
     zone_anchors: list[ZoneAnchor] = Field(default_factory=lambda: ["bottom_center"])
     zone_min_crossing: int = Field(default=2, ge=1)
+    #: Frames a track may be missing before supervision drops its zone stay.
+    #: Frame-based on purpose: it should match ByteTrack's ``track_buffer`` and
+    #: therefore scales with ``tracking_fps``.
+    zone_max_absent_frames: int = Field(default=30, ge=1)
     captioner: CaptionerConfig = Field(default_factory=CaptionerConfig)
     attributes: AttributesConfig = Field(default_factory=AttributesConfig)
     telemetry: VisionTelemetryConfig = Field(default_factory=VisionTelemetryConfig)

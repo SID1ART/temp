@@ -27,6 +27,8 @@ data/events.log
 data/output/
 data/models/
 data/*.mp4
+data/*.jpg
+*.pt
 !data/.gitkeep
 
 # OS
