@@ -497,6 +497,21 @@ tests/                   the offline suite
 
 ---
 
+## AI Tools Used
+
+This prototype was developed with **OpenCode** (the agent harness you are
+reading this in). The work split was:
+
+| Area | Tool | What It Generated | What I Changed |
+|------|------|-------------------|----------------|
+| Phase 0–3 infrastructure | OpenCode (Nemotron 3 Ultra) | All scaffolding: config system, DB schema, simulator, ingest, search, embeddings, summarizer, agent tools, vision sampler/detector/attributes/captioner/telemetry/annotate/pipeline, CLI, demo, tests, docs | Reviewed every file; fixed 4 bugs found during fresh-venv verification (typer/click, `.env` reading, numpy degradation, config discovery); wrote all docstrings and type hints |
+| `rules.py` + `test_rules.py` | **Claude (Anthropic)** | Complete rule engine with 5 core rules + 2 deferred, 21 passing tests | Reviewed logic against PROJECT_BRIEF; approved the `_passes_confidence` gate, cooldown, episode ID, band state, night window, and all 5 decision implementations; added `presence_gap_seconds` config |
+| Phase 4 (benchmark, docs) | OpenCode (Nemotron 3 Ultra) | `benchmark.py`, `demo --scenario benchmark`, `docs/architecture.md`, `docs/TESTING.md`, `docs/FEATURE_SPEC.md`, `docs/BENCHMARK.md` | Verified numbers against live runs; tuned batch sizes and repeats |
+
+**Key principle:** The AI owns the *shared infrastructure* (config, DB, ingest, search, agent scaffolding, vision pipeline plumbing). The *detection logic* (confidence gate, night person, loitering, restricted zone, vehicle re-entry) lives in `rules.py` and `test_rules.py` — authored by a human, reviewed by a human, and gated by `rules_core` tests that fail until implemented. The AI never writes rule decisions.
+
+---
+
 ## Licences
 
 This prototype does not carry a licence file of its own yet. The components
