@@ -100,6 +100,68 @@ benchmark:
   knn_k: 5
   repeats: 20
 
+# ---------------------------------------------------------------------------
+# Phase 3 real-video pipeline. Every value here is tunable; the code in
+# src/drone_agent/vision/ reads these and hardcodes nothing. Phase 3a uses the
+# sampler and attribute keys; the detector, captioner and output keys are the
+# contract the later Phase 3 groups implement.
+# ---------------------------------------------------------------------------
+vision:
+  video: data/clip.mp4            # source clip (put your own file here)
+
+  # Frame sampler: FPS decimation, frame-difference gate and baseline clock.
+  sample_fps: 2                   # brief: sample 1-2 fps
+  diff_threshold: 12              # mean abs grey difference (0-255) that counts as "changed"
+  diff_downscale: 0.25            # downscale before the difference; 1.0 = full resolution
+  baseline_every_s: 30            # keep one frame every N seconds even when nothing moved
+
+  detector:                       # Phase 3b
+    weights: yolo26n.pt
+    tracker: bytetrack.yaml       # Ultralytics' bundled ByteTrack config
+    conf: 0.25
+    iou: 0.5
+    imgsz: 640
+    classes: [person, bicycle, car, motorcycle, bus, truck]
+    device: cpu                   # cpu | cuda | 0 | auto
+
+  # Zone polygons in normalised [0,1] image coordinates; scaled to pixels at
+  # load time so the same config works at any resolution. Phase 3b.
+  zones:
+    main_gate:       [[0.10, 0.10], [0.55, 0.10], [0.55, 0.90], [0.10, 0.90]]
+    dock:            [[0.60, 0.55], [0.95, 0.55], [0.95, 0.95], [0.60, 0.95]]
+    perimeter_fence: [[0.60, 0.05], [0.95, 0.05], [0.95, 0.45], [0.60, 0.45]]
+  zone_anchors: [bottom_center]   # which bbox point decides "inside"
+  zone_min_crossing: 2            # consecutive observations before an entry/exit counts
+
+  captioner:                      # Phase 3c
+    model: HuggingFaceTB/SmolVLM2-500M-Video-Instruct
+    comparison_model: microsoft/Florence-2-base
+    max_new_tokens: 64
+    prompt: >-
+      Describe the main object in this frame in one short sentence.
+      State its colour and its make or type if visible.
+    device: auto                  # auto | cpu | cuda
+    dtype: auto                   # auto | float32 | bfloat16
+    dwell_threshold_s: null       # null -> reuse rules.loitering.dwell_seconds
+    events: [new_track, zone_entry, dwell_threshold, baseline]
+
+  attributes:                     # Phase 3a
+    min_saturation: 60            # HSV saturation (0-255) below which a crop is "grey"
+
+  telemetry:                      # Phase 3d: deterministic synthetic telemetry for clips
+    start: "2026-12-02T00:00:00Z"
+    lat: 51.5074
+    lon: -0.1278
+    altitude_m: 32.0
+    battery_start_pct: 100.0
+    battery_end_pct: 16.0
+    seed: 7
+
+  output:                         # Phase 3d
+    annotated_video: data/output/clip_annotated.mp4
+    frames_dir: data/output/frames
+    save_frames: true
+
 paths:
   data_dir: data
   db: data/drone.db

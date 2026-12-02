@@ -32,6 +32,7 @@ __all__ = [
     "AppConfig",
     "ConfigError",
     "DEFAULT_CONFIG_PATH",
+    "VisionConfig",
     "load_config",
     "parse_clock",
     "parse_time_value",
@@ -392,6 +393,176 @@ class BenchmarkConfig(_Base):
         return self
 
 
+# --------------------------------------------------------------------------- #
+# Vision config (Phase 3)
+# --------------------------------------------------------------------------- #
+
+ZoneAnchor = Literal[
+    "bottom_center",
+    "bottom_left",
+    "bottom_right",
+    "top_left",
+    "top_center",
+    "top_right",
+    "center",
+    "center_left",
+    "center_right",
+]
+
+CaptionEvent = Literal["new_track", "zone_entry", "dwell_threshold", "baseline"]
+
+
+class DetectorConfig(_Base):
+    """YOLO + ByteTrack settings; consumed by ``vision/detector.py``."""
+
+    weights: str = "yolo26n.pt"
+    tracker: str = "bytetrack.yaml"
+    conf: float = Field(default=0.25, ge=0.0, le=1.0)
+    iou: float = Field(default=0.5, ge=0.0, le=1.0)
+    imgsz: int = Field(default=640, ge=32)
+    classes: list[str] = Field(
+        default_factory=lambda: [
+            "person",
+            "bicycle",
+            "car",
+            "motorcycle",
+            "bus",
+            "truck",
+        ]
+    )
+    device: str = "cpu"
+
+    @model_validator(mode="after")
+    def _classes_valid(self) -> DetectorConfig:
+        normalised = [name.strip().lower() for name in self.classes]
+        if not normalised or any(not name for name in normalised):
+            raise ValueError("vision.detector.classes must be a non-empty list")
+        if len(set(normalised)) != len(normalised):
+            raise ValueError("vision.detector.classes must be unique")
+        return self
+
+
+class CaptionerConfig(_Base):
+    """VLM settings; consumed by ``vision/captioner.py``."""
+
+    model: str = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+    comparison_model: str = "microsoft/Florence-2-base"
+    max_new_tokens: int = Field(default=64, ge=1)
+    prompt: str = (
+        "Describe the main object in this frame in one short sentence. "
+        "State its colour and its make or type if visible."
+    )
+    device: str = "auto"
+    dtype: str = "auto"
+    dwell_threshold_s: float | None = Field(default=None, gt=0)
+    events: list[CaptionEvent] = Field(
+        default_factory=lambda: ["new_track", "zone_entry", "dwell_threshold", "baseline"]
+    )
+
+    @model_validator(mode="after")
+    def _events_valid(self) -> CaptionerConfig:
+        if not self.prompt.strip():
+            raise ValueError("vision.captioner.prompt must not be blank")
+        if not self.events:
+            raise ValueError("vision.captioner.events must be a non-empty list")
+        if len(set(self.events)) != len(self.events):
+            raise ValueError("vision.captioner.events must be unique")
+        return self
+
+
+class AttributesConfig(_Base):
+    """Attribute extraction settings; consumed by ``vision/attributes.py``."""
+
+    #: HSV saturation runs 0-255 in OpenCV; below this a crop counts as grey.
+    min_saturation: float = Field(default=60, ge=0, le=255)
+
+
+class VisionTelemetryConfig(_Base):
+    """Deterministic synthetic telemetry for a clip (Phase 3d)."""
+
+    start: UtcDatetime = Field(
+        default_factory=lambda: datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    )
+    lat: float = 51.5074
+    lon: float = -0.1278
+    altitude_m: float = Field(default=32.0, gt=0)
+    battery_start_pct: float = Field(default=100.0, ge=0, le=100)
+    battery_end_pct: float = Field(default=16.0, ge=0, le=100)
+    seed: int = 7
+
+    @model_validator(mode="after")
+    def _battery_declines(self) -> VisionTelemetryConfig:
+        if self.battery_end_pct >= self.battery_start_pct:
+            raise ValueError(
+                "vision.telemetry.battery_end_pct must be below battery_start_pct"
+            )
+        return self
+
+
+class VisionOutputConfig(_Base):
+    """Where the annotated video and extracted frames are written."""
+
+    annotated_video: Path = Path("data/output/clip_annotated.mp4")
+    frames_dir: Path = Path("data/output/frames")
+    save_frames: bool = True
+
+
+def _default_zones() -> dict[str, list[list[float]]]:
+    """Normalised polygons for the demo clip; overridden by config.yaml."""
+    return {
+        "main_gate": [[0.10, 0.10], [0.55, 0.10], [0.55, 0.90], [0.10, 0.90]],
+        "dock": [[0.60, 0.55], [0.95, 0.55], [0.95, 0.95], [0.60, 0.95]],
+        "perimeter_fence": [[0.60, 0.05], [0.95, 0.05], [0.95, 0.45], [0.60, 0.45]],
+    }
+
+
+class VisionConfig(_Base):
+    """Everything the real-video pipeline can tune.
+
+    Defaults mirror ``config.yaml`` so an older config file without a
+    ``vision:`` block still loads; the shipped file sets every value
+    explicitly. Polygons are normalised ``[0, 1]`` image coordinates and are
+    validated here rather than at first use.
+    """
+
+    video: Path = Path("data/clip.mp4")
+    sample_fps: float = Field(default=2, gt=0)
+    diff_threshold: float = Field(default=12, ge=0, le=255)
+    diff_downscale: float = Field(default=0.25, gt=0, le=1)
+    baseline_every_s: float = Field(default=30, gt=0)
+    detector: DetectorConfig = Field(default_factory=DetectorConfig)
+    zones: dict[str, list[list[float]]] = Field(default_factory=_default_zones)
+    zone_anchors: list[ZoneAnchor] = Field(default_factory=lambda: ["bottom_center"])
+    zone_min_crossing: int = Field(default=2, ge=1)
+    captioner: CaptionerConfig = Field(default_factory=CaptionerConfig)
+    attributes: AttributesConfig = Field(default_factory=AttributesConfig)
+    telemetry: VisionTelemetryConfig = Field(default_factory=VisionTelemetryConfig)
+    output: VisionOutputConfig = Field(default_factory=VisionOutputConfig)
+
+    @model_validator(mode="after")
+    def _zones_valid(self) -> VisionConfig:
+        if not self.zones:
+            raise ValueError("vision.zones must not be empty")
+        if not self.zone_anchors:
+            raise ValueError("vision.zone_anchors must not be empty")
+        for name, polygon in self.zones.items():
+            if len(polygon) < 3:
+                raise ValueError(
+                    f"vision.zones.{name} needs at least 3 vertices, got {len(polygon)}"
+                )
+            for point in polygon:
+                if len(point) != 2:
+                    raise ValueError(
+                        f"vision.zones.{name} vertices must be [x, y] pairs"
+                    )
+                x, y = point
+                if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                    raise ValueError(
+                        f"vision.zones.{name} vertices must be normalised to [0, 1]"
+                    )
+        return self
+
+
 class PathsConfig(_Base):
     data_dir: Path = Path("data")
     db: Path = Path("data/drone.db")
@@ -412,6 +583,7 @@ class AppConfig(_Base):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     demo: DemoConfig = Field(default_factory=DemoConfig)
     benchmark: BenchmarkConfig = Field(default_factory=BenchmarkConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
 
     @model_validator(mode="after")
@@ -480,7 +652,16 @@ def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
         update={name: resolve(getattr(cfg.paths, name)) for name in
                 ("data_dir", "db", "log", "output")}
     )
-    return cfg.model_copy(update={"paths": paths})
+    vision_output = cfg.vision.output.model_copy(
+        update={
+            "annotated_video": resolve(cfg.vision.output.annotated_video),
+            "frames_dir": resolve(cfg.vision.output.frames_dir),
+        }
+    )
+    vision = cfg.vision.model_copy(
+        update={"video": resolve(cfg.vision.video), "output": vision_output}
+    )
+    return cfg.model_copy(update={"paths": paths, "vision": vision})
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:

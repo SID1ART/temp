@@ -19,9 +19,11 @@ which are covered by the project's own tests.
 | sqlite-vec | `vec0` DDL syntax for a 384-dim table, `MATCH ... AND k = ?` KNN form, `enable_load_extension` on Windows | 2 | Verified against `asg017/sqlite-vec` docs (`site/using/python.md`, `site/features/knn.md`) and by a real smoke test on this machine: `sqlite_vec==0.1.9`, SQLite 3.45.3, `vec_version()` → `v0.1.9`, `float[384] distance_metric=cosine` + `MATCH ? AND k = ?` returned the expected row. Covered by `tests/test_migration.py` and `tests/test_vector_search.py` |
 | sentence-transformers | model id, `encode` arguments, output shape for `all-MiniLM-L6-v2` | 2 | Verified against the `SentenceTransformer.encode` docstring/source (`huggingface/sentence-transformers`, `model.py`): `batch_size`, `convert_to_numpy`, `normalize_embeddings`. `get_sentence_embedding_dimension()` is deliberately **not** used — the dimension is checked by encoding one probe text and comparing `len(...)` with `embeddings.dim`. Exercised by `tests/test_embeddings.py` |
 | LangChain 1.x | `create_agent` signature, tool binding, message/tool-call shapes | 2 | Verified against the LangChain OSS docs (`/oss/python/langchain/agents`, `/oss/python/langchain/models`): `from langchain.agents import create_agent`, `create_agent(model, tools=..., system_prompt=...)`, `invoke({"messages": [...]})`, final text at `result["messages"][-1].text`; tools via `from langchain.tools import tool`. `init_chat_model(..., model_provider="openai", base_url=..., api_key=...)` is the documented OpenAI-compatible path used for OpenRouter. Exercised with a mocked model in `tests/test_agent.py` |
-| ultralytics | YOLO model loading and tracking configuration for ByteTrack | 3 | **Pending** |
-| supervision | `PolygonZone`, `PolygonZoneAnnotator`, time-in-zone helpers | 3 | **Pending** |
-| transformers | SmolVLM2 video-instruct chat template and processor arguments | 3 | **Pending** |
+| opencv-python | `VideoCapture` / `CAP_PROP_FPS` / `CAP_PROP_FRAME_COUNT` / `read`, `VideoWriter_fourcc`, `cvtColor` BGR↔GRAY↔HSV, `resize(INTER_AREA)` | 3a | Verified on this machine (`opencv-python==5.1.0.95`, Python 3.12.5): a synthetic 10-frame clip round-trips with the exact fps and frame count, solid frames decode with a zero difference, and BGR↔HSV round-trips match the palette in `vision/attributes.py`. Exercised by `tests/test_vision_sampler.py` and `tests/test_vision_attributes.py` |
+| numpy | `int16` frame differencing (no `uint8` wrap), boolean masks, `np.median` over masked hues | 3a | Verified by executable tests (`tests/test_vision_sampler.py`, `tests/test_vision_attributes.py`) |
+| ultralytics | YOLO model loading and tracking configuration for ByteTrack | 3b | Verified against `docs.ultralytics.com/modes/track/`, `/reference/engine/model` and `/datasets/track`, and PyPI: current release `8.4.224`, licence **AGPL-3.0** (package and weights). `YOLO("yolo26n.pt")`; `model.track(source=frame, persist=True, tracker="bytetrack.yaml", conf=..., iou=..., classes=..., imgsz=..., verbose=False)`; results at `results.boxes.id/.cls/.conf/.xyxy` and `results.boxes.is_track`; `results.plot()` exists. The default tracker is now TrackTrack, so ByteTrack must be named explicitly. `yolo26n.pt` and `yolo11n.pt` both resolve on the assets release (HTTP 200). Implementation lands in Phase 3b |
+| supervision | `PolygonZone`, `PolygonZoneAnnotator`, time-in-zone helpers | 3b | Verified by downloading the `supervision==0.32.3` wheel and reading `supervision/detection/tools/polygon_zone.py`, plus the repo's `docs/llms.txt`: `sv.PolygonZone(polygon, triggering_anchors=(Position.BOTTOM_CENTER,), require_all_anchors=True, minimum_crossing_threshold=1, max_absent_frames=None)`; `zone.trigger(detections, coord_transform=None, timestamp=None)`; `zone.time_in_zone(detections)`; `zone.in_count/out_count/current_count`. `sv.Detections(xyxy, confidence, class_id, tracker_id, data, metadata)` and the annotators `BoxAnnotator`, `LabelAnnotator`, `TraceAnnotator`, `PolygonZoneAnnotator` exist. **`sv.ByteTrack` and `update_with_detections()` were removed in 0.31.0**; the replacement is the separate `trackers` package. Decision: track ids come from Ultralytics ByteTrack, supervision is used only for zones, dwell and annotation. Implementation lands in Phase 3b |
+| transformers | SmolVLM2 video-instruct chat template and processor arguments | 3c | Verified against `huggingface.co/docs/transformers/main/en/model_doc/smolvlm` and the HF model API: `AutoProcessor.from_pretrained`, `AutoModelForImageTextToText.from_pretrained`, `processor.apply_chat_template(conversation, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt")`, `model.generate(max_new_tokens=..., do_sample=False)`, `processor.batch_decode(ids, skip_special_tokens=True)`. `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` exists (Apache-2.0, 507,482,304 params); `microsoft/Florence-2-base` exists (MIT, 231,567,705 params) and needs `trust_remote_code=True`. Implementation lands in Phase 3c |
 
 ## Notes
 
@@ -33,6 +35,16 @@ which are covered by the project's own tests.
   one-file fix.
 - LangChain, LangGraph and sentence-transformers are imported lazily: the core
   pipeline, rules, search and tests run without `.[agent]` or `.[search]`.
+- OpenCV is imported only inside `drone_agent.vision`, and the package's
+  `__init__` imports submodules on demand, so a core-only install still imports
+  `drone_agent` and runs every non-vision test.
+- `opencv-python==5.1.0.95` is what is installed for Phase 3a.
+  `requirements-vision.txt` still pins `opencv-python<5`, `transformers<5` and
+  `Pillow<12`; those pins are widened in Phase 3f, when the whole vision extra
+  is installed together.
+- The sampler tests write a real clip with whichever of `mp4v` / `MJPG` /
+  `FFV1` the local OpenCV build can encode and skip if none works, so the suite
+  stays offline and codec-independent.
 
 ## Tested versions (recorded after install)
 
@@ -48,3 +60,4 @@ which are covered by the project's own tests.
 | langchain-openai | 1.8.5 |
 | langgraph | 1.2.24 |
 | openai (transitive, used by langchain-openai) | 3.61.0 |
+| opencv-python | 5.1.0.95 |

@@ -46,6 +46,7 @@ markers = [
     "slow: takes more than a few seconds",
     "benchmark: scalability benchmark tests",
     "network: requires network access",
+    "vision: needs the optional OpenCV vision extras",
 ]
 
 [tool.ruff]

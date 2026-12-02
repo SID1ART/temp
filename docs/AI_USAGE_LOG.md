@@ -434,3 +434,153 @@ an "overlap".
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+
+---
+
+## Phase 3a — video frame sampler and attribute extraction
+
+### Generated
+
+**Goal of the phase:** add the first real-video components without touching the
+rule engine, the database schema or the existing ingest path. This phase ships
+the frame sampler (OpenCV decode, FPS decimation, frame-difference gate,
+baseline clock) and the attribute helpers (dominant colour from pixels,
+make/type from a caption), plus the `vision:` configuration block the rest of
+Phase 3 will read.
+
+**Files created**
+
+- `src/drone_agent/vision/__init__.py` — lazy public exports, so importing
+  `drone_agent` never imports OpenCV.
+- `src/drone_agent/vision/sampler.py` — `FrameSampler`, `SampledFrame`,
+  `SamplerStats`.
+- `src/drone_agent/vision/attributes.py` — `dominant_color`,
+  `parse_make_and_type`.
+- `tests/test_vision_sampler.py` — 8 tests.
+- `tests/test_vision_attributes.py` — 19 tests.
+
+**Files changed**
+
+- `config.yaml` — new `vision:` block: video path, `sample_fps`,
+  `diff_threshold`, `diff_downscale`, `baseline_every_s`, detector placeholders
+  (weights, tracker, conf, iou, imgsz, classes, device), zone polygons and
+  anchors, captioner placeholders (model, comparison model, prompt, tokens,
+  device, dtype, dwell threshold, events), `attributes.min_saturation`,
+  synthetic-telemetry settings and output paths.
+- `src/drone_agent/config.py` — `DetectorConfig`, `CaptionerConfig`,
+  `AttributesConfig`, `VisionTelemetryConfig`, `VisionOutputConfig`,
+  `VisionConfig`; `AppConfig.vision`; vision paths resolved relative to the
+  config file like the existing `paths:` entries.
+- `pyproject.toml` — new `vision` pytest marker.
+- `tests/test_config.py` — 4 tests: the vision block is exposed, it is optional
+  for older configs, and non-normalised or too-short zone polygons are
+  rejected.
+- `docs/RESEARCH_NOTES.md` — OpenCV and numpy rows marked verified; the
+  ultralytics, supervision and transformers rows filled in with the APIs
+  checked for Phases 3b/3c.
+- `docs/AI_USAGE_LOG.md` — this entry.
+
+**Commands run**
+
+```text
+.venv/Scripts/python -m pip install "opencv-python>=4.9,<6"
+.venv/Scripts/python -m pytest tests/test_vision_sampler.py -q
+.venv/Scripts/python -m pytest tests/test_vision_attributes.py -q
+.venv/Scripts/python -m pytest tests/test_config.py -q
+.venv/Scripts/python -m pytest -m "not rules_core" -q
+.venv/Scripts/python -m pytest -m rules_core -q
+.venv/Scripts/python -m ruff check src tests
+```
+
+**Results**
+
+- `opencv-python` installed as **5.1.0.95** (numpy 2.5.5 already present).
+- `pytest tests/test_vision_sampler.py` — **8 passed**.
+- `pytest tests/test_vision_attributes.py` — **19 passed**.
+- `pytest tests/test_config.py` — **20 passed**.
+- `pytest -m "not rules_core"` — **195 passed, 2 skipped, 14 deselected**
+  (was 164 passed before this phase).
+- `pytest -m rules_core` — **14 failed, 0 errors**, every one still a
+  `NotImplementedError` from an author-owned stub.
+- `ruff check src tests` — all checks passed.
+- `import drone_agent` does not load `cv2` (`'cv2' in sys.modules` is
+  `False`); `from drone_agent.vision import FrameSampler` still works through
+  the package's lazy exports.
+
+**How the sampler works**
+
+- `FrameSampler` opens the file with `cv2.VideoCapture`, reads
+  `CAP_PROP_FPS` and `CAP_PROP_FRAME_COUNT`, and computes
+  `stride = max(1, round(source_fps / sample_fps))`.
+- Every decoded frame increments `frames_read`; only every `stride`-th frame is
+  evaluated (`frames_sampled`).
+- The difference gate converts the frame to greyscale, downscales it by
+  `diff_downscale`, and compares it with the **last kept** frame using the mean
+  absolute difference on an `int16` array. A frame below `diff_threshold` is
+  skipped unless a baseline is due.
+- A baseline is forced every `baseline_every_s`, measured from the previous
+  baseline; the first frame is always a baseline. Baseline frames are kept even
+  when nothing moved.
+- `timestamp_s = index / source_fps`, never the wall clock. The class is a
+  single-pass iterator and releases the capture on exhaustion or through the
+  context manager.
+- `frames_sent_to_vlm` is a counter the captioner will bump with
+  `SamplerStats.mark_sent_to_vlm`; the sampler itself never calls a model.
+
+**How attribute extraction works**
+
+- `dominant_color(crop, min_saturation=...)` converts the BGR crop to HSV,
+  keeps only pixels whose saturation reaches `min_saturation`, and takes the
+  median hue. Hues in the red band (≥170) are shifted to negative values before
+  the median so a red crop cannot average across the circle into blue. The
+  result is one word from a fixed palette (`red`, `orange`, `yellow`, `green`,
+  `teal`, `blue`, `purple`, `pink`); a crop with no saturated pixel returns
+  `None` instead of inventing a colour.
+- `parse_make_and_type(caption)` normalises the caption with the project's
+  `normalise_text`, then matches word-boundary aliases for makes and types.
+  The longest alias wins, so `pickup truck` maps to the simulator label
+  `truck` and `ford f150` beats a bare `ford`. The tables mirror the
+  simulator's vocabulary (`ford f150`, `delivery van`, `truck`, `van`,
+  `person`) plus common manufacturers.
+- A caption with no manufacturer produces **no** `make` key. Nothing is
+  written as an empty string, so `Detection.signature()` and the re-entry rule
+  see an absent attribute.
+
+**Decisions recorded during this phase**
+
+- The difference is measured against the last **kept** frame, not the last
+  decoded frame, so slow movement accumulates until it crosses the threshold
+  instead of being compared with an almost identical neighbour.
+- `stride` uses `round`, so a 30 fps clip sampled at 2 fps evaluates every 15th
+  frame; a non-integral ratio lands on the nearest whole-frame stride and the
+  effective rate is approximate, which is documented rather than hidden.
+- The colour palette is a fixed vocabulary, but the only tunable
+  (`min_saturation`) lives in `config.yaml`. No black/white/grey cutoffs were
+  added, because they would be hardcoded thresholds.
+- `VisionConfig` carries defaults equal to `config.yaml`, so a config file
+  written before this phase still loads. The shipped file sets every value
+  explicitly.
+- Zone polygons are normalised to `[0, 1]` and validated at load time
+  (at least 3 vertices, `[x, y]` pairs, in range), so Phase 3b can scale them
+  to any resolution without a second validation path.
+- The vision package imports submodules on demand, so the core install and
+  every non-vision test keep working without OpenCV.
+
+**Limitations**
+
+- Colour comes only from saturated pixels: a white or grey object (for example
+  the white delivery van) returns `None` rather than `white`/`grey`. Adding
+  those names would require value cutoffs, which belong in config and are not
+  in scope for this phase.
+- Make extraction is alias-based. An unknown manufacturer or model yields no
+  make, by design; the captioner's prompt asks for the make explicitly in
+  Phase 3c to raise the hit rate.
+- The sampler decodes every frame to advance the container, so its CPU cost is
+  decode-bound even though the gate evaluates only every `stride`-th frame.
+- `requirements-vision.txt` still pins `opencv-python<5`, `transformers<5` and
+  `Pillow<12`; those pins are widened in Phase 3f together with the rest of the
+  vision extra. Phase 3a installed `opencv-python==5.1.0.95` explicitly.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->

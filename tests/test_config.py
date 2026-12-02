@@ -47,6 +47,47 @@ def test_repo_config_loads_with_expected_defaults(cfg):
     assert cfg.patrol_start == datetime(2026, 12, 1, 23, 50, tzinfo=UTC)
 
 
+def test_repo_config_exposes_the_vision_block(cfg):
+    vision = cfg.vision
+    assert vision.sample_fps == 2
+    assert vision.diff_threshold == 12
+    assert vision.diff_downscale == 0.25
+    assert vision.baseline_every_s == 30
+    assert vision.attributes.min_saturation == 60
+    assert set(vision.zones) == {"main_gate", "dock", "perimeter_fence"}
+    assert vision.captioner.events == [
+        "new_track",
+        "zone_entry",
+        "dwell_threshold",
+        "baseline",
+    ]
+
+
+def test_vision_block_is_optional(tmp_path, config_path):
+    """An older config without ``vision:`` still loads with the defaults."""
+    data = copy.deepcopy(_raw(config_path))
+    data.pop("vision")
+    cfg = load_config(_write(tmp_path, data))
+    assert cfg.vision.sample_fps == 2
+    assert cfg.vision.attributes.min_saturation == 60
+
+
+def test_vision_zone_must_be_normalised(tmp_path, config_path):
+    data = copy.deepcopy(_raw(config_path))
+    data["vision"]["zones"]["main_gate"] = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]]
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    assert "normalised" in str(excinfo.value)
+
+
+def test_vision_zone_needs_three_vertices(tmp_path, config_path):
+    data = copy.deepcopy(_raw(config_path))
+    data["vision"]["zones"]["main_gate"] = [[0.0, 0.0], [1.0, 1.0]]
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    assert "at least 3" in str(excinfo.value)
+
+
 def test_unknown_key_is_rejected(tmp_path, config_path):
     data = copy.deepcopy(_raw(config_path))
     data["not_a_real_setting"] = 1
