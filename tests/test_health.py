@@ -30,7 +30,7 @@ def test_battery_warns_then_escalates_without_spamming(cfg, make_frame):
     assert len(warning) == 1
     assert warning[0].rule_id == "low_battery"
     assert warning[0].severity == "WARNING"
-    assert warning[0].message == "Battery 19%, return to dock."
+    assert warning[0].message == "Battery 19.0%, return to dock."
     assert warning[0].evidence == {"measured": 19, "threshold": 20}
 
     # Stable inside the same band: no repeat.
@@ -39,7 +39,7 @@ def test_battery_warns_then_escalates_without_spamming(cfg, make_frame):
     critical = monitor.check(make_frame(ts=start + timedelta(seconds=15), battery_pct=9))
     assert len(critical) == 1
     assert critical[0].severity == "CRITICAL"
-    assert critical[0].message == "Battery 9%, return to dock now."
+    assert critical[0].message == "Battery 9.0%, return to dock now."
 
     # Stay critical, do not re-fire.
     assert monitor.check(make_frame(ts=start + timedelta(seconds=20), battery_pct=8)) == []
@@ -96,8 +96,8 @@ def test_sixty_second_gap_reports_the_observed_interval(cfg, make_frame):
 
 
 def test_message_templates_match_the_brief(cfg):
-    assert BATTERY_WARNING_MSG.format(measured=19) == "Battery 19%, return to dock."
-    assert BATTERY_CRITICAL_MSG.format(measured=9) == "Battery 9%, return to dock now."
+    assert BATTERY_WARNING_MSG.format(measured=19) == "Battery 19.0%, return to dock."
+    assert BATTERY_CRITICAL_MSG.format(measured=9) == "Battery 9.0%, return to dock now."
     assert ALTITUDE_MSG.format(measured=62, min_m=25, max_m=45) == (
         "Altitude 62 m outside 25-45 m band."
     )

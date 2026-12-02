@@ -29,8 +29,8 @@ __all__ = [
     "TELEMETRY_GAP_MSG",
 ]
 
-BATTERY_WARNING_MSG = "Battery {measured:.0f}%, return to dock."
-BATTERY_CRITICAL_MSG = "Battery {measured:.0f}%, return to dock now."
+BATTERY_WARNING_MSG = "Battery {measured:.1f}%, return to dock."
+BATTERY_CRITICAL_MSG = "Battery {measured:.1f}%, return to dock now."
 ALTITUDE_MSG = "Altitude {measured:.0f} m outside {min_m:.0f}-{max_m:.0f} m band."
 TELEMETRY_GAP_MSG = "No telemetry for {measured:.0f} s."
 
