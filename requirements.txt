@@ -1,11 +1,15 @@
-# Runtime dependencies (Phase 1). Installed via: pip install -e .
-pydantic>=2.9,<3
-PyYAML>=6.0,<7
-typer>=0.12,<0.16
-rich>=13.7,<14
-tzdata>=2024.1
-
-# Development / tests
-pytest>=8.2,<9
-pytest-cov>=5.0,<7
-ruff>=0.6
+# Everything needed to run the CLI, the test suite and the analyst agent.
+#
+#     pip install -r requirements.txt
+#
+# This installs the project itself with the dev, search and agent extras:
+#   .[dev,search,agent]
+#
+# The vision extras (OpenCV, Ultralytics, transformers) are deliberately NOT
+# included - they pull torch and are only needed for real-video work. Install
+# them separately when you need them:
+#
+#     pip install -r requirements-vision.txt
+#
+# For a byte-for-byte reproducible environment use requirements-lock.txt.
+.[dev,search,agent]

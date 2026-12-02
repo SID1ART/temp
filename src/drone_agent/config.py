@@ -12,12 +12,18 @@ Two behaviours worth knowing about:
   ``00:00`` means the next calendar day, not eight hours before the patrol.
 * ``LLM_*`` environment variables override the YAML so no key ever lives in
   the repo. The resolved key is excluded from reprs and never logged.
+* A ``.env`` file next to the config file is read for those same keys, so
+  secrets can be kept out of version control on every platform. Real
+  environment variables always win over the file.
+* ``config.yaml`` is found in the source tree first and in the working
+  directory second, so an editable install and a wheel install both work.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
@@ -485,9 +491,12 @@ class CaptionerConfig(_Base):
     )
     #: Real VLM calls are capped; both buckets are part of this total. Ambient
     #: triggers (motion/baseline) may use at most half, events get the rest.
-    max_captions: int = Field(default=60, ge=1)
+    #: The default is sized so the upfront estimate
+    #: (``max_captions * expected_latency_s``) stays inside
+    #: ``max_caption_minutes`` on the machine where the latency was measured.
+    max_captions: int = Field(default=50, ge=1)
     #: Measured on the target machine and used only for the upfront estimate.
-    expected_latency_s: float = Field(default=2.0, gt=0)
+    expected_latency_s: float = Field(default=23.0, gt=0)
     max_caption_minutes: float = Field(default=20.0, gt=0)
     #: Persistent caption cache; resolved relative to the config file.
     cache_dir: Path = Path("data/cache")
@@ -547,7 +556,7 @@ class VisionTelemetryConfig(_Base):
     """Deterministic synthetic telemetry for a clip (Phase 3d)."""
 
     start: UtcDatetime = Field(
-        default_factory=lambda: datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+        default_factory=lambda: datetime(2026, 12, 2, 14, 30, tzinfo=UTC)
     )
     lat: float = 51.5074
     lon: float = -0.1278
@@ -683,7 +692,25 @@ class AppConfig(_Base):
 # Loading
 # --------------------------------------------------------------------------- #
 
+#: The config file in the source tree. This is the right answer for an
+#: editable install and for running straight from a checkout, but not for a
+#: wheel install (where ``__file__`` lives in ``site-packages``), so
+#: :func:`load_config` also looks in the working directory.
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
+
+
+def _config_candidates() -> tuple[Path, ...]:
+    """Locations searched for ``config.yaml`` when the caller named none.
+
+    In order:
+
+    1. the source-tree root - editable install or a direct checkout run;
+    2. the current working directory - a wheel install run from the project
+       directory, which is what the README's quick start does.
+
+    ``DRONE_AGENT_CONFIG`` still wins over both.
+    """
+    return (DEFAULT_CONFIG_PATH, Path.cwd() / "config.yaml")
 
 _ENV_FIELDS = {
     "LLM_PROVIDER": "provider",
@@ -700,18 +727,73 @@ def _format_validation_error(exc: ValidationError) -> str:
     return "; ".join(lines)
 
 
-def _apply_env(cfg: AppConfig) -> AppConfig:
+def _apply_env(cfg: AppConfig, dotenv: Mapping[str, str] | None = None) -> AppConfig:
+    """Apply environment and ``.env`` overrides to the LLM settings.
+
+    Real environment variables win over the ``.env`` file. Nothing is written
+    back to ``os.environ``: the file is read, the values are applied to the
+    config and then dropped, so loading a config never changes the state of
+    the process.
+    """
+    file_values = dotenv or {}
     updates: dict[str, object] = {}
     for env_name, field_name in _ENV_FIELDS.items():
-        value = os.environ.get(env_name)
+        value = os.environ.get(env_name) or file_values.get(env_name)
         if value:
             updates[field_name] = value
-    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
+    api_key = (
+        os.environ.get("LLM_API_KEY")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or file_values.get("LLM_API_KEY")
+        or file_values.get("OPENROUTER_API_KEY")
+        or file_values.get("OPENAI_API_KEY")
+    )
     if api_key:
         updates["api_key"] = api_key
     if not updates:
         return cfg
     return cfg.model_copy(update={"llm": cfg.llm.model_copy(update=updates)})
+
+
+#: Environment variables a ``.env`` file may set. Anything else is ignored, so
+#: a stray ``.env`` cannot smuggle settings into the process.
+_DOTENV_KEYS = frozenset(
+    {
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+    }
+)
+
+
+def _read_dotenv(base_dir: Path) -> dict[str, str]:
+    """Read ``<base_dir>/.env`` and return the known keys it defines.
+
+    A tiny, dependency-free ``.env`` reader so the documented workflow works
+    the same on Windows, Linux and macOS. Only the known LLM keys are honoured
+    and the values are never logged.
+    """
+    path = base_dir / ".env"
+    if not path.is_file():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:  # pragma: no cover - unreadable file is not fatal
+        return {}
+    values: dict[str, str] = {}
+    for line in raw.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        key, _, value = entry.partition("=")
+        key = key.strip()
+        if key in _DOTENV_KEYS:
+            values[key] = value.strip().strip('"').strip("'")
+    return values
 
 
 def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
@@ -744,14 +826,25 @@ def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
 def load_config(path: str | Path | None = None) -> AppConfig:
     """Load, validate and return the application config.
 
-    ``path`` defaults to ``$DRONE_AGENT_CONFIG`` or ``config.yaml`` at the repo
-    root. Relative paths inside the config resolve against that file's folder,
+    ``path`` defaults to ``$DRONE_AGENT_CONFIG``; without that, ``config.yaml``
+    is looked up in the source tree and then in the working directory, so both
+    an editable install and a wheel install run from the project directory
+    work. Relative paths inside the config resolve against that file's folder,
     so the app behaves the same regardless of the working directory.
     """
-    raw_path = path or os.environ.get("DRONE_AGENT_CONFIG") or DEFAULT_CONFIG_PATH
-    config_path = Path(raw_path)
+    raw_path = path or os.environ.get("DRONE_AGENT_CONFIG")
+    if raw_path:
+        config_path = Path(raw_path)
+    else:
+        candidates = _config_candidates()
+        config_path = next((c for c in candidates if c.is_file()), candidates[0])
     if not config_path.is_file():
-        raise ConfigError(f"config file not found: {config_path}")
+        searched = ", ".join(str(c) for c in _config_candidates())
+        raise ConfigError(f"config file not found: {config_path} (looked in: {searched})")
+
+    # Secrets may live in a .env file next to the config. Real environment
+    # variables take precedence over the file.
+    dotenv = _read_dotenv(config_path.resolve().parent)
 
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
@@ -765,4 +858,4 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     except ValidationError as exc:
         raise ConfigError(f"{config_path}: {_format_validation_error(exc)}") from exc
 
-    return _apply_env(_resolve_paths(cfg, config_path.parent))
+    return _apply_env(_resolve_paths(cfg, config_path.parent), dotenv)

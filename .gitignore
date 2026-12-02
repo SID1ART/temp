@@ -36,3 +36,6 @@ data/*.jpg
 # OS
 .DS_Store
 Thumbs.db
+
+# Local review archives
+*.zip

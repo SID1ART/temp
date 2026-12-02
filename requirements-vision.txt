@@ -1,26 +1,26 @@
-# Optional extras for the Phase 3 real-video pipeline.
+# Optional extras for the real-video pipeline.
 # Install separately so the core install stays small and CPU-friendly:
 #     pip install -r requirements-vision.txt
 #
 # GPU is optional. Everything below runs on CPU, slowly, or on Colab.
 # Model weights download once on first use; cache lives under data/models/.
+#
+# The ranges below are the versions this project was actually tested with
+# (see requirements-lock.txt for the exact pins).
 
 # Frame sampling and frame-difference gating
-opencv-python>=4.9,<5
-numpy>=1.26,<3
-Pillow>=10.0,<12
+opencv-python>=5.1,<6
+numpy>=2.0,<3
+Pillow>=10,<14
 
 # Detection, tracking, zone polygons and time-in-zone
-ultralytics>=8.2,<9
-supervision>=0.21,<1
+ultralytics>=8.4,<9
+supervision>=0.32,<1
 
 # VLM captioning (SmolVLM2-500M primary, SmolVLM2-256M comparison).
 # Florence-2 is not usable with transformers 5.x (its remote code reads
 # ``forced_bos_token_id`` from the language config); see docs/RESEARCH_NOTES.md.
-transformers>=4.45,<5
-accelerate>=0.30,<2
-sentencepiece>=0.2,<1
-protobuf>=4.25,<6
+transformers>=5.24,<6
 num2words>=0.5,<1             # required by the SmolVLM2 processor
 psutil>=5.9,<8                # caption latency/memory reporting
 

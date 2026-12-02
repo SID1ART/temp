@@ -120,14 +120,14 @@ def test_unknown_demo_scenario_is_an_error(cli_config):
     assert "unknown scenario" in result.output
 
 
-def test_later_phase_commands_exit_with_status_two(cli_config):
+def test_unimplemented_commands_exit_with_status_two(cli_config):
     for args in (
         ("process-video",),
         ("benchmark",),
     ):
         result = _invoke(cli_config, *args)
         assert result.exit_code == 2, args
-        assert "arrives in a later phase" in result.output
+        assert "not implemented yet" in result.output
 
 
 def test_agent_without_a_key_reports_clearly(cli_config):

@@ -1,0 +1,141 @@
+# Exact dependency versions this project was tested with.
+#
+# Generated from the working environment on Windows 11 / Python 3.12.5 / CPU
+# (torch 2.15.0 CPU build, transformers 5.24.1, opencv-python 5.1.0.95).
+#
+# How to use it:
+#     pip install -r requirements-lock.txt
+#     pip install -e .[dev,search,agent]
+#
+# The project itself is not listed here: install it from the checkout, because
+# the lock describes third-party dependencies only.
+#
+# This lock is the FULL environment: core + dev + search + agent extras AND the
+# vision stack (opencv-python, ultralytics, supervision, transformers, torch).
+# It is the environment every number in docs/ was measured in.
+#
+# Notes:
+#   * On Linux/macOS the PyPI torch wheel bundles CUDA. Install the CPU build
+#     first if you do not want it:
+#         pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+#   * A few pins are platform wheels (polars-runtime-32, colorama, tzdata);
+#     pip resolves the matching build for your platform.
+
+# --- core ---
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+distro==1.9.0
+filelock==4.3.2
+h11==0.16.0
+idna==3.20
+Jinja2==3.1.6
+markdown-it-py==4.3.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+packaging==26.4
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+python-dateutil==4.0.0
+PyYAML==6.0.4
+requests==2.34.2
+rich==13.9.4
+shellingham==1.5.4
+sniffio==1.3.1
+tiktoken==0.14.0
+typer==0.19.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+
+# --- dev ---
+coverage==7.18.0
+iniconfig==2.3.1
+pluggy==1.7.0
+pytest-cov==6.3.0
+pytest==8.4.2
+ruff==0.17.6
+
+# --- agent ---
+langchain-core==1.8.5
+langchain-openai==1.8.5
+langchain-protocol==0.0.22
+langchain==1.5.2
+langgraph-checkpoint==4.3.2
+langgraph-prebuilt==1.1.3
+langgraph-sdk==0.4.14
+langgraph==1.2.24
+langsmith==0.16.3
+openai==3.61.0
+
+# --- search ---
+joblib==1.6.0
+jsonpatch==1.48
+jsonpointer==3.12
+numpy==2.5.5
+scikit-learn==1.9.1
+scipy==1.18.1
+sentence-transformers==5.7.0
+sqlite-vec==0.1.9
+threadpoolctl==3.8.0
+
+# --- vision ---
+av==19.0.2
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+hf-xet==1.8.0
+huggingface_hub==2.5.0
+kiwisolver==1.5.1
+lap==0.5.14
+matplotlib==3.11.2
+networkx==3.7
+num2words==0.5.14
+opencv-python==5.1.0.95
+pillow==13.0.0
+psutil==7.2.2
+pyparsing==3.3.3
+safetensors==0.8.0
+supervision==0.32.3
+tokenizers==0.23.3
+torch==2.15.0
+torchvision==0.29.2
+transformers==5.24.1
+ultralytics-platform==0.1.127
+ultralytics-thop==2.2.5
+ultralytics==8.4.224
+
+# --- other ---
+cloudpickle==3.1.3
+colorama==0.4.6
+defusedxml==0.7.1
+docopt==0.6.2
+fsspec==2026.9.0
+httpcore2==2.17.0
+httpcore==1.0.9
+httpx2==2.17.0
+httpx==0.29.0
+jiter==0.19.0
+mpmath==1.3.0
+narwhals==2.30.0
+nvidia-ml-py==13.615.71
+orjson==3.13.0
+ormsgpack==1.13.1
+polars-runtime-32==2.2.0
+polars==2.2.0
+pyDeprecate==0.15.0
+regex==2026.11.30
+requests-toolbelt==1.0.0
+setuptools==84.2.1
+sympy==1.14.0
+tenacity==9.2.1
+tqdm==4.70.1
+truststore==0.10.5
+urllib3==2.8.0
+uuid_utils==0.20.0
+websockets==17.4
+xxhash==4.1.0
+zstandard==0.25.0

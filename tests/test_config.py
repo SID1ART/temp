@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -65,6 +66,104 @@ def test_repo_config_exposes_the_vision_block(cfg):
         "motion",
         "baseline",
     ]
+
+
+def test_caption_budget_fits_the_upfront_estimate(cfg):
+    """The shipped cap must not plan more work than the time budget allows."""
+    captioner = cfg.vision.captioner
+    estimate_s = captioner.max_captions * captioner.expected_latency_s
+    assert estimate_s <= captioner.max_caption_minutes * 60
+    assert captioner.max_captions == 50
+
+
+def test_config_is_found_in_the_working_directory(tmp_path, config_path, monkeypatch):
+    """A wheel install has no source tree, so the cwd fallback must work.
+
+    ``pip install .`` puts the package in ``site-packages``, where the
+    source-tree guess for ``config.yaml`` is wrong. Running the CLI from the
+    project directory has to keep working.
+    """
+    import drone_agent.config as config_module
+
+    monkeypatch.delenv("DRONE_AGENT_CONFIG", raising=False)
+    monkeypatch.setattr(
+        config_module, "DEFAULT_CONFIG_PATH", tmp_path / "not-here" / "config.yaml"
+    )
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        config_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    cfg = load_config()
+
+    assert cfg.paths.db.is_absolute()
+
+
+def test_missing_config_names_the_places_it_looked(tmp_path, monkeypatch):
+    """The error must say where it looked, not just where it failed."""
+    import drone_agent.config as config_module
+
+    monkeypatch.delenv("DRONE_AGENT_CONFIG", raising=False)
+    monkeypatch.setattr(
+        config_module, "DEFAULT_CONFIG_PATH", tmp_path / "not-here" / "config.yaml"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config()
+
+    assert "looked in" in str(excinfo.value)
+
+
+def test_dotenv_supplies_llm_settings(tmp_path, config_path, monkeypatch):
+    """A .env next to the config fills in the LLM settings."""
+    for name in ("LLM_MODEL", "LLM_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    data = copy.deepcopy(_raw(config_path))
+    data["llm"] = {"provider": "openrouter", "model": "", "base_url": ""}
+    target = _write(tmp_path, data)
+    (tmp_path / ".env").write_text(
+        "# comment\nLLM_MODEL=env-model\nLLM_API_KEY=\"env-key\"\n", encoding="utf-8"
+    )
+
+    cfg = load_config(target)
+
+    assert cfg.llm.model == "env-model"
+    assert cfg.llm.api_key == "env-key"
+    # Reading a .env file must not change the environment of the process.
+    assert "LLM_MODEL" not in os.environ
+
+
+def test_real_environment_beats_the_dotenv_file(tmp_path, config_path, monkeypatch):
+    """An exported variable wins over the value in .env."""
+    monkeypatch.setenv("LLM_MODEL", "from-environment")
+    data = copy.deepcopy(_raw(config_path))
+    data["llm"] = {"provider": "openrouter", "model": "", "base_url": ""}
+    target = _write(tmp_path, data)
+    (tmp_path / ".env").write_text("LLM_MODEL=from-file\n", encoding="utf-8")
+
+    cfg = load_config(target)
+
+    assert cfg.llm.model == "from-environment"
+
+
+def test_dotenv_ignores_unknown_keys(tmp_path, config_path):
+    """Only the known LLM keys are honoured from a .env file."""
+    data = copy.deepcopy(_raw(config_path))
+    target = _write(tmp_path, data)
+    (tmp_path / ".env").write_text("SOME_OTHER_SETTING=nope\n", encoding="utf-8")
+
+    load_config(target)
+
+    assert "SOME_OTHER_SETTING" not in os.environ
+
+
+def test_telemetry_clock_starts_during_the_day(cfg):
+    """The synthetic clip clock starts in daylight, not at midnight."""
+    start = cfg.vision.telemetry.start
+    assert start.hour >= 6
+    assert start.hour < 20
+    assert start.tzinfo is not None
 
 
 def test_vision_block_is_optional(tmp_path, config_path):

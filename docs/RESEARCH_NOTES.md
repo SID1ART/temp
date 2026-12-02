@@ -38,10 +38,32 @@ which are covered by the project's own tests.
 - OpenCV is imported only inside `drone_agent.vision`, and the package's
   `__init__` imports submodules on demand, so a core-only install still imports
   `drone_agent` and runs every non-vision test.
-- `opencv-python==5.1.0.95` is what is installed for Phase 3a.
-  `requirements-vision.txt` still pins `opencv-python<5`, `transformers<5` and
-  `Pillow<12`; those pins are widened in Phase 3f, when the whole vision extra
-  is installed together.
+- LangChain is imported lazily too: `agent/agent.py` resolves
+  `langchain.chat_models` / `langchain.agents` at call time and
+  `agent/tools.py` resolves `langchain.tools` inside `build_tools`. A
+  core-only install can import the CLI and run the suite; only the commands
+  that actually call an LLM fail, and they fail with an actionable message.
+  Verified in a fresh venv with `pip install -e ".[dev]"`: 155 passed,
+  13 skipped.
+- `config.yaml` must be findable from an installed wheel, not just from a
+  checkout. Deriving the path from `Path(__file__).parents[2]` works for an
+  editable install and breaks for `pip install .`, where the package sits in
+  `site-packages`. The lookup therefore searches the source tree and then the
+  working directory, and `DRONE_AGENT_CONFIG` overrides both. A wheel install
+  was the only way to catch this: the editable install hides it.
+- `typer` 0.15 and older call click's `Parameter.make_metavar()` without the
+  `ctx` argument that click 8.2 introduced, so `--help` crashed with
+  `TypeError: Parameter.make_metavar() missing 1 required positional argument`.
+  The fix is typer 0.16 or newer, not an older click: `huggingface-hub` 2.5
+  requires `click>=8.4.2`, so downgrading click is not an option. The pin is
+  now `typer>=0.16,<0.20` and the tested version is 0.19.0.
+- `opencv-python==5.1.0.95` is what is installed. `requirements-vision.txt`
+  now matches the tested versions: `opencv-python>=5.1,<6`,
+  `transformers>=5.24,<6`, `Pillow>=10,<14`, `ultralytics>=8.4,<9`,
+  `supervision>=0.32,<1`.
+- The exact tested versions of every dependency are pinned in
+  `requirements-lock.txt`, generated from `pip freeze` in the working
+  environment (minus the editable project itself).
 - The sampler tests write a real clip with whichever of `mp4v` / `MJPG` /
   `FFV1` the local OpenCV build can encode and skip if none works, so the suite
   stays offline and codec-independent.
@@ -79,3 +101,7 @@ which are covered by the project's own tests.
 | ultralytics | 8.4.224 |
 | supervision | 0.32.3 |
 | lap (tracker dependency, auto-installed) | 0.5.14 |
+| typer | 0.19.0 |
+| click (transitive, used by typer) | 8.5.1 |
+| Pillow | 13.0.0 |
+| psutil | 7.2.2 |

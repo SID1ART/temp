@@ -20,7 +20,6 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 
-from langchain.tools import tool
 from pydantic import BaseModel, Field
 
 from ..config import AppConfig
@@ -34,6 +33,7 @@ from ..db import (
 from ..embeddings import index_pending
 from ..models import FrameResult
 from ..search import by_object_text, by_time, vector, visit_count
+from .agent import import_langchain
 
 __all__ = [
     "build_tools",
@@ -122,7 +122,13 @@ def build_tools(
     embedder,
     backend: str,
 ) -> list[Any]:
-    """Build the six read-only tools, each closing over ``conn`` / ``cfg``."""
+    """Build the six read-only tools, each closing over ``conn`` / ``cfg``.
+
+    LangChain is imported here rather than at module level: the ``agent`` extra
+    is optional, and a core-only install must still be able to import this
+    module. Without the extra the call fails with an actionable message.
+    """
+    tool = import_langchain("langchain.tools").tool
     max_limit = cfg.agent.max_limit
 
     # ------------------------------------------------------------------ #

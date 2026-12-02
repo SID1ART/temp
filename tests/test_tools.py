@@ -6,13 +6,16 @@ from json import loads
 
 import pytest
 
-from drone_agent.agent.tools import TOOL_NAMES, build_tools
-from drone_agent.config import load_config
-from drone_agent.db import connect, init_db, set_meta
-from drone_agent.embeddings import HashingEmbedder
-from drone_agent.ingest import ingest_frames
-from drone_agent.models import RuleStats
-from drone_agent.simulator import generate_patrol
+# The tools are LangChain objects, so the optional 'agent' extra is required.
+pytest.importorskip("langchain")
+
+from drone_agent.agent.tools import TOOL_NAMES, build_tools  # noqa: E402
+from drone_agent.config import load_config  # noqa: E402
+from drone_agent.db import connect, init_db, set_meta  # noqa: E402
+from drone_agent.embeddings import HashingEmbedder  # noqa: E402
+from drone_agent.ingest import ingest_frames  # noqa: E402
+from drone_agent.models import RuleStats  # noqa: E402
+from drone_agent.simulator import generate_patrol  # noqa: E402
 
 PATROL_START = "2026-12-02T00:00:00+00:00"
 

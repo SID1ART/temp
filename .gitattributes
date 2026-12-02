@@ -1,0 +1,18 @@
+# Normalise every text file to LF in the repository and in the working tree.
+# Without this, Windows checkouts can end up with CRLF and Linux with LF,
+# which makes diffs noisy and can break shell scripts.
+* text=auto eol=lf
+
+# Binary assets are never line-ending translated.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.mp4 binary
+*.pt binary
+*.onnx binary
+*.db binary
+*.sqlite binary
+*.zip binary

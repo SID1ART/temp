@@ -62,6 +62,7 @@ def test_ask_returns_final_message_text_with_mocked_factory():
 
 
 def test_build_model_maps_openrouter_to_openai_with_default_base_url(monkeypatch):
+    pytest.importorskip("langchain")
     base = _base_cfg()
     llm = base.llm.model_copy(update={"model": "openrouter-model", "api_key": "k"})
     cfg = base.model_copy(update={"llm": llm})
@@ -87,6 +88,7 @@ def test_build_model_maps_openrouter_to_openai_with_default_base_url(monkeypatch
 
 
 def test_build_model_passes_other_provider_through(monkeypatch):
+    pytest.importorskip("langchain")
     base = _base_cfg()
     llm = base.llm.model_copy(update={"provider": "openai", "model": "m", "api_key": "k"})
     cfg = base.model_copy(update={"llm": llm})
@@ -103,6 +105,7 @@ def test_build_model_passes_other_provider_through(monkeypatch):
 
 
 def test_create_analyst_agent_uses_system_prompt(monkeypatch):
+    pytest.importorskip("langchain")
     base = _base_cfg()
     llm = base.llm.model_copy(update={"model": "m", "api_key": "k"})
     cfg = base.model_copy(update={"llm": llm})

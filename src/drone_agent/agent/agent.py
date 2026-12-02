@@ -4,18 +4,25 @@ Everything is dependency-injected so tests run offline with a mocked model and
 no network. The only framework assumption is LangChain's
 ``init_chat_model`` / ``create_agent`` for an OpenAI-compatible provider.
 
-``create_agent`` is imported lazily inside :func:`create_analyst_agent` so the
-core pipeline imports cleanly even when ``langgraph`` is not installed.
+LangChain is an optional extra, so it is never imported at module import
+time: ``init_chat_model``, ``create_agent`` and the ``BaseChatModel`` type are
+resolved inside the functions that need them. A core-only install (no
+``[agent]`` extra) can therefore import this module, run the CLI and run the
+rest of the test suite; only the commands that actually talk to an LLM fail,
+and they fail with an actionable message.
 """
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Callable
-
-from langchain_core.language_models.chat_models import BaseChatModel
+from typing import TYPE_CHECKING, Any
 
 from ..config import AppConfig
 from ..db import connect, init_db
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from langchain_core.language_models.chat_models import BaseChatModel
 
 __all__ = [
     "LLMNotConfigured",
@@ -23,6 +30,7 @@ __all__ = [
     "ask",
     "build_model",
     "create_analyst_agent",
+    "import_langchain",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -32,6 +40,22 @@ __all__ = [
 
 class LLMNotConfigured(RuntimeError):
     """Raised when the agent is asked a question but no LLM is configured."""
+
+
+def import_langchain(module: str) -> Any:
+    """Import a LangChain module lazily, with an actionable error if absent.
+
+    The ``agent`` extra is optional. Without it the CLI must still start and
+    the tests must still run, so the import happens here - at the point of use -
+    and turns into a clear message instead of an ``ImportError`` traceback.
+    """
+    try:
+        return importlib.import_module(module)
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise RuntimeError(
+            "The analyst agent needs the optional 'agent' extra. "
+            "Install it with: pip install '.[agent]'"
+        ) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -78,7 +102,7 @@ def build_model(cfg: AppConfig) -> BaseChatModel:
     and default ``base_url`` to ``https://openrouter.ai/api/v1`` when the config
     leaves it empty, as documented for LangChain's ``init_chat_model``.
     """
-    from langchain.chat_models import init_chat_model
+    init_chat_model = import_langchain("langchain.chat_models").init_chat_model
 
     provider = cfg.llm.provider
     base_url = cfg.llm.base_url
@@ -104,7 +128,7 @@ def build_model(cfg: AppConfig) -> BaseChatModel:
 
 def create_analyst_agent(cfg: AppConfig, tools: list):
     """Build the tool-calling analyst agent via LangChain ``create_agent``."""
-    from langchain.agents import create_agent
+    create_agent = import_langchain("langchain.agents").create_agent
 
     model = build_model(cfg)
     return create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)

@@ -914,3 +914,133 @@ demo clip to prove the wiring.
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+
+## Reviewer-readiness fixes (before the video pipeline)
+
+### Generated
+
+**Goal of the phase:** make the repository installable and understandable by
+someone who has never seen it. Six concrete fixes: lazy LangChain imports,
+real requirements files, a reviewer-facing README, line-ending normalisation,
+a caption budget that fits its own time budget, and a daytime telemetry clock.
+No rule logic and no detection behaviour changed.
+
+**Files created**
+
+- `requirements-lock.txt` - every third-party dependency pinned to the exact
+  version this project was tested with, generated from `pip freeze`.
+- `.gitattributes` - `* text=auto eol=lf` plus binary markers for images,
+  video, model weights, databases and archives.
+
+**Files changed**
+
+- `src/drone_agent/agent/agent.py` - `BaseChatModel` moved behind
+  `TYPE_CHECKING`; `init_chat_model` and `create_agent` are resolved at call
+  time through a new `import_langchain()` helper that raises an actionable
+  `RuntimeError` when the `agent` extra is missing.
+- `src/drone_agent/agent/tools.py` - `langchain.tools.tool` is imported inside
+  `build_tools()`, so the module imports without LangChain.
+- `src/drone_agent/demo.py` - the agent-availability probe now checks for
+  LangChain itself instead of relying on the package import failing; the
+  vector-search step degrades with an honest message when the `search` extra
+  is missing instead of crashing with `ModuleNotFoundError`.
+- `src/drone_agent/cli.py` - the `agent` command reports a missing `agent`
+  extra and exits 2; `process-video` and `benchmark` no longer print phase
+  names.
+- `src/drone_agent/config.py` - `CaptionerConfig` defaults changed to
+  `max_captions=50`, `expected_latency_s=23.0`, `max_caption_minutes=20.0`;
+  `VisionTelemetryConfig.start` defaults to 14:30 UTC; new dependency-free
+  `.env` reader (`_read_dotenv`) that supplies the LLM keys without ever
+  writing to `os.environ`; new config discovery that also looks in the
+  working directory (see finding 4).
+- `config.yaml` - `max_captions: 50`, telemetry start `2026-12-02T14:30:00Z`.
+- `pyproject.toml` - `typer>=0.16,<0.20` (see the click finding below).
+- `requirements.txt` - now installs `.[dev,search,agent]`.
+- `requirements-vision.txt` - aligned with the tested versions:
+  `opencv-python>=5.1,<6`, `numpy>=2.0,<3`, `Pillow>=10,<14`,
+  `ultralytics>=8.4,<9`, `supervision>=0.32,<1`, `transformers>=5.24,<6`,
+  `num2words`, `psutil`. `accelerate`, `sentencepiece` and `protobuf` were
+  dropped: they were never installed and are not needed for the SmolVLM2
+  path.
+- `README.md` - rewritten for a reviewer: install on Windows and
+  Linux/macOS, `.env`, how to get a clip, quick start commands that were
+  executed and verified, design decisions, testing and licences. No phase
+  language.
+- `tests/test_agent.py`, `tests/test_tools.py`, `tests/test_vector_search.py`
+  - skip themselves when the optional extras are absent.
+- `tests/test_config.py` - new assertions for the caption budget, the daytime
+  telemetry clock, the `.env` behaviour and the config discovery.
+- `tests/test_cli_smoke.py` - the unimplemented-command test no longer expects
+  phase wording.
+- `docs/RESEARCH_NOTES.md` - the lazy-import rule, the typer/click finding
+  and the refreshed version table.
+
+**Findings while doing this**
+
+1. `python -m drone_agent --help` crashed with
+   `TypeError: Parameter.make_metavar() missing 1 required positional argument:
+   'ctx'`. Cause: typer 0.15 calls click's `make_metavar()` without the `ctx`
+   argument that click 8.2 introduced. Downgrading click is not possible -
+   `huggingface-hub` 2.5 requires `click>=8.4.2` - so the fix is typer 0.16 or
+   newer. Tested with typer 0.19.0 and click 8.5.1.
+2. `.env.example` told the user to copy a file to `.env`, but nothing ever
+   read `.env`. The config now reads the known LLM keys from a `.env` next to
+   the config file, with real environment variables taking precedence. The
+   reader returns values instead of mutating `os.environ`, so loading a
+   config has no side effects on the process.
+3. `demo --scenario search-agent` crashed on a core-only install with
+   `ModuleNotFoundError: No module named 'numpy'`. It now prints an honest
+   message and skips the two vector steps.
+4. **A wheel install could not find `config.yaml` at all.** The default path
+   was derived from the package location
+   (`Path(__file__).parents[2] / "config.yaml"`), which is correct for an
+   editable install and wrong for `pip install .`, where the package lives in
+   `site-packages`. Every command that loads the config failed with
+   `config file not found: ...\Lib\config.yaml` - which is exactly what the
+   README tells a reviewer to do. The lookup now searches the source tree
+   first and the working directory second, and the error message lists every
+   place it looked. Found only because the fresh-venv check installed the
+   project as a wheel instead of `-e .`.
+5. The full-stack fresh venv also revealed that `tests/test_tools.py` and
+   `tests/test_search.py` call `load_config()` with no argument, so they
+   silently depended on the source-tree guess. They now run against the
+   working-directory copy.
+
+**Verification**
+
+```text
+# fresh venv, core only
+python -m venv venv-core
+venv-core\Scripts\python -m pip install -e ".[dev]"
+venv-core\Scripts\python -m pytest -m "not rules_core" -q      # 155 passed, 13 skipped
+venv-core\Scripts\python -m drone_agent --help                  # works
+venv-core\Scripts\python -m drone_agent demo --scenario pipeline --fast      # works
+venv-core\Scripts\python -m drone_agent demo --scenario search-agent --fast  # works, degrades honestly
+
+# fresh venv, full stack (wheel install, as a reviewer would do)
+python -m venv venv-full
+venv-full\Scripts\python -m pip install -r requirements.txt
+venv-full\Scripts\python -m pytest -m "not rules_core" -q      # 175 passed, 7 skipped
+venv-full\Scripts\python -m drone_agent demo --scenario pipeline --fast      # works, 3 alerts
+venv-full\Scripts\python -m drone_agent demo --scenario search-agent --fast  # works, sqlite_vec backend
+
+# resolution checks
+venv-core\Scripts\python -m pip install --dry-run -r requirements-vision.txt  # resolves, 55 packages
+venv-core\Scripts\python -m pip install --dry-run -r requirements-lock.txt    # resolves
+
+# working environment
+python -m pytest -m "not rules_core" -q    # 271 passed, 2 skipped, 14 deselected
+python -m pytest -m rules_core -q          # 14 failed by design
+python -m ruff check src tests scripts      # clean
+```
+
+**Caption budget**
+
+`max_captions` is now 50 with `expected_latency_s: 23.0` and
+`max_caption_minutes: 20`, so the upfront estimate is 1150 s (19.2 min) and
+stays inside the budget. A test asserts the shipped configuration satisfies
+`max_captions * expected_latency_s <= max_caption_minutes * 60`.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->

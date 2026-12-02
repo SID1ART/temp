@@ -3,9 +3,9 @@
 Presentation only: every command loads the config, delegates to a library
 function and renders the result. No thresholds are duplicated here.
 
-Commands that belong to later phases (``agent``, ``summary``, ``process-video``,
-``benchmark``) exist and exit with status 2 instead of silently doing nothing,
-so a scripted demo fails loudly rather than appearing to work.
+Commands that are not implemented yet (``process-video``, ``benchmark``) exist
+and exit with status 2 instead of silently doing nothing, so a scripted demo
+fails loudly rather than appearing to work.
 """
 
 from __future__ import annotations
@@ -406,8 +406,8 @@ def demo(
         raise typer.Exit(2)
 
 
-def _not_yet(phase: str) -> None:
-    console.print(f"[yellow]{phase}[/yellow]: this command arrives in a later phase.")
+def _not_yet(feature: str) -> None:
+    console.print(f"[yellow]{feature}[/yellow]: not implemented yet.")
     raise typer.Exit(2)
 
 
@@ -436,7 +436,11 @@ def agent(
         console.print(
             f"[dim]{describe(cfg, embedder, backend)} | vectors indexed: {indexed}[/dim]"
         )
-        tools = build_tools(conn, cfg, embedder, backend)
+        try:
+            tools = build_tools(conn, cfg, embedder, backend)
+        except RuntimeError as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+            raise typer.Exit(2) from None
 
         if show_tools:
             console.print("[bold]Tools:[/bold]")
@@ -500,14 +504,14 @@ def summary(
 
 @app.command("process-video")
 def process_video() -> None:
-    """Ingest a real video clip (Phase 2)."""
-    _not_yet("Phase 2")
+    """Ingest a real video clip (not implemented yet)."""
+    _not_yet("process-video")
 
 
 @app.command()
 def benchmark() -> None:
-    """Run the scalability benchmark (Phase 5)."""
-    _not_yet("Phase 5")
+    """Run the scalability benchmark (not implemented yet)."""
+    _not_yet("benchmark")
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised through the console script

@@ -11,6 +11,7 @@ panel disappears by itself once the rules land; nothing here needs editing.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import time
 from pathlib import Path
@@ -44,8 +45,10 @@ from .summarizer import (
 try:
     from .agent import LLMNotConfigured, ask
 
-    _AGENT_AVAILABLE = True
-except Exception:  # pragma: no cover - langgraph missing in a minimal install
+    # The agent package itself imports without LangChain; the framework itself
+    # is the optional part, so probe for it instead of relying on the import.
+    _AGENT_AVAILABLE = importlib.util.find_spec("langchain") is not None
+except Exception:  # pragma: no cover - defensive: the package always imports
     _AGENT_AVAILABLE = False
 
 __all__ = [
@@ -248,6 +251,9 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
     _banner(console, 1, total, "Semantic search")
     console.print('[dim]query: "person near the dock"[/dim]')
     conn = _demo_conn(cfg)
+    vector_ok = True
+    embedder = None
+    backend = None
     try:
         embedder = build_embedder(cfg)
         backend = detect_vector_backend(conn, cfg.vector.backend)
@@ -268,10 +274,16 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
                 highlight=False,
             )
         console.print(f"[dim]{len(rows)} frame(s)[/dim]")
-        pause()
+    except (ImportError, RuntimeError) as exc:
+        # The vector stack is an optional extra; say so instead of crashing.
+        vector_ok = False
+        console.print(f"[yellow]semantic search unavailable: {exc}[/yellow]")
+        console.print("[dim]install the search extra to enable it: pip install '.[search]'[/dim]")
+    pause()
 
-        _banner(console, 2, total, "Hybrid search (FTS + vector, rank fusion)")
-        console.print('[dim]query: "blue f150 at the gate"[/dim]')
+    _banner(console, 2, total, "Hybrid search (FTS + vector, rank fusion)")
+    console.print('[dim]query: "blue f150 at the gate"[/dim]')
+    if vector_ok:
         rows = hybrid(
             conn,
             "blue f150 at the gate",
@@ -288,8 +300,11 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
                 highlight=False,
             )
         console.print(f"[dim]{len(rows)} frame(s)[/dim]")
-        pause()
+    else:
+        console.print("[dim]skipped: the vector stack is not installed[/dim]")
+    pause()
 
+    try:
         _banner(console, 3, total, "Object search with visit count")
         console.print('[dim]query: "blue f150"[/dim]')
         from .search import visit_count as _visit_count
@@ -346,7 +361,7 @@ def run_search_agent_demo(cfg: AppConfig, console: Console, *, fast: bool = Fals
             tools = _build_tools(agent_conn, cfg, embedder, backend)
             answer = ask("How many times did the blue F150 enter?", cfg, tools)
             console.print(f"[bold]Agent:[/bold] {answer}")
-        except LLMNotConfigured as exc:
+        except (LLMNotConfigured, RuntimeError) as exc:
             console.print(f"[yellow]{exc}[/yellow]")
         finally:
             agent_conn.close()

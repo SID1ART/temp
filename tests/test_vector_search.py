@@ -7,9 +7,13 @@ from datetime import datetime
 
 import pytest
 
-from drone_agent.db import connect, detect_vector_backend, init_db, insert_frames
-from drone_agent.embeddings import HashingEmbedder, index_pending
-from drone_agent.search import hybrid, vector
+# The numpy fallback and the sqlite-vec extension are both optional; without
+# one of them this module has nothing to compare.
+pytest.importorskip("numpy")
+
+from drone_agent.db import connect, detect_vector_backend, init_db, insert_frames  # noqa: E402
+from drone_agent.embeddings import HashingEmbedder, index_pending  # noqa: E402
+from drone_agent.search import hybrid, vector  # noqa: E402
 
 HAS_SQLITE_VEC = importlib.util.find_spec("sqlite_vec") is not None
 
