@@ -41,6 +41,9 @@ rules:
   reentry:
     window_minutes: 15
     absence_seconds: 60        # seconds, not frames: valid for video at any frame rate
+    vehicle_labels: [car, truck, van, bus, motorcycle]
+
+  presence_gap_seconds: 15     # bridge dropped detections; longer gaps start a new episode
 
   battery:
     warning_pct: 20

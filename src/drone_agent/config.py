@@ -268,6 +268,9 @@ class RestrictedZoneEntryConfig(_Base):
 class ReentryConfig(_Base):
     window_minutes: float = Field(default=15, gt=0)
     absence_seconds: float = Field(default=60, gt=0)
+    vehicle_labels: list[str] = Field(
+        default_factory=lambda: ["car", "truck", "van", "bus", "motorcycle"]
+    )
 
 
 class BatteryConfig(_Base):
@@ -326,6 +329,9 @@ class RuleConfig(_Base):
     altitude: AltitudeConfig = Field(default_factory=AltitudeConfig)
     telemetry_gap: TelemetryGapConfig = Field(default_factory=TelemetryGapConfig)
     optional: OptionalRulesConfig = Field(default_factory=OptionalRulesConfig)
+    # A track missing for longer than this starts a new presence (new episode).
+    # Shorter gaps (a dropped detection, an empty frame) are bridged.
+    presence_gap_seconds: float = Field(default=15, gt=0)
 
 
 class VisitsConfig(_Base):

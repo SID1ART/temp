@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -123,6 +124,28 @@ class SystemClock:
 
 
 # --------------------------------------------------------------------------- #
+# Engine state
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class _Presence:
+    """One continuous presence of a (track id, zone) pair."""
+
+    first: datetime
+    last: datetime
+
+
+@dataclass
+class _VehicleRecord:
+    """What the engine remembers about one vehicle signature."""
+
+    visit_first: datetime  # first sighting of the visit most recently seen
+    last: datetime         # most recent sighting
+    tracks: set[str]       # track ids seen during that visit
+
+
+# --------------------------------------------------------------------------- #
 # Engine
 # --------------------------------------------------------------------------- #
 
@@ -137,6 +160,8 @@ class RuleEngine:
         self._cooldown: dict[tuple[str, str], datetime] = {}
         self._repeats: dict[tuple[str, str], int] = {}
         self._band: dict[str, Severity] = {}
+        self._seen: dict[tuple[str, str], _Presence] = {}
+        self._vehicles: dict[str, _VehicleRecord] = {}
 
     # -- introspection ----------------------------------------------------- #
 
@@ -154,6 +179,8 @@ class RuleEngine:
         self._cooldown.clear()
         self._repeats.clear()
         self._band.clear()
+        self._seen.clear()
+        self._vehicles.clear()
         self._stats.reset()
 
     # -- stream interface -------------------------------------------------- #
@@ -173,6 +200,7 @@ class RuleEngine:
         self._stats.gated_low_confidence += len(frame.detections) - len(passing)
 
         filtered = frame.with_detections(passing)
+        self._observe(filtered)
         alerts: list[Alert] = []
         for check in self._active_checks():
             alerts.extend(check(filtered))
@@ -336,122 +364,209 @@ class RuleEngine:
         return clock >= start or clock < end
 
     # ------------------------------------------------------------------ #
-    # Author-owned: timing helpers
+    # Presence tracking and timing helpers
     # ------------------------------------------------------------------ #
+
+    def _observe(self, frame: FrameRecord) -> None:
+        """Record every (already confidence-gated) sighting, once per frame.
+
+        This runs before any rule, so all rules agree on when a presence began.
+        A track missing for longer than ``presence_gap_seconds`` starts a new
+        presence; a shorter gap (an empty frame, a dropped detection) is
+        bridged, so one person standing still is one episode, not several.
+        """
+        gap = self._cfg.presence_gap_seconds
+        ts = frame.timestamp
+        for det in frame.detections:
+            key = (det.track_id, det.zone or frame.zone or "")
+            presence = self._seen.get(key)
+            if presence is None or (ts - presence.last).total_seconds() > gap:
+                self._seen[key] = _Presence(first=ts, last=ts)
+                continue
+            presence.last = max(presence.last, ts)
+            presence.first = min(presence.first, ts)
 
     def _first_seen(self, track_id: str, zone: str | None, ts: datetime) -> datetime:
-        """Return the timestamp of the first sighting of ``(track_id, zone)``.
+        """Timestamp of the first sighting of the presence containing ``ts``.
 
-        Contract:
-        * look at sightings at or before ``ts`` only;
-        * one continuous presence, not the object's lifetime across visits --
-          if the same track id disappears for longer than the absence window
-          and comes back, that is a new episode;
-        * must be deterministic for a replayed stream.
+        An unseen track, a timestamp before any recorded sighting, or a
+        timestamp beyond ``presence_gap_seconds`` from the last sighting all
+        mean "a new presence starting at ``ts``".
         """
-        # TODO(user): track first-sighting timestamps per (track_id, zone).
-        raise NotImplementedError("RuleEngine._first_seen is author-owned (see docstring)")
+        presence = self._seen.get((track_id, zone or ""))
+        if presence is None or ts < presence.first:
+            return ts
+        if (ts - presence.last).total_seconds() > self._cfg.presence_gap_seconds:
+            return ts
+        return presence.first
 
     def _age_seconds(self, track_id: str, zone: str | None, ts: datetime) -> float:
-        """Seconds this track id has been continuously present in ``zone``.
-
-        Contract: ``(ts - first_seen).total_seconds()`` for the current
-        episode, never negative, and 0.0 for an unseen track.
-        """
-        # TODO(user): measure dwell time for the current episode.
-        raise NotImplementedError("RuleEngine._age_seconds is author-owned (see docstring)")
+        """Seconds this track has been continuously present in ``zone``."""
+        if (track_id, zone or "") not in self._seen:
+            return 0.0
+        return max(0.0, (ts - self._first_seen(track_id, zone, ts)).total_seconds())
 
     def _absent_for(self, signature: str, ts: datetime) -> float | None:
-        """Seconds since ``signature`` was last seen, or None if never seen.
-
-        Contract: the signature is ``Detection.signature_key()``. "Never seen"
-        and "seen right now" must be distinguishable, so the return type is
-        optional rather than a sentinel number.
-        """
-        # TODO(user): measure absence in seconds per vehicle signature.
-        raise NotImplementedError("RuleEngine._absent_for is author-owned (see docstring)")
+        """Seconds since ``signature`` was last seen; ``None`` if never seen."""
+        record = self._vehicles.get(signature)
+        if record is None:
+            return None
+        return max(0.0, (ts - record.last).total_seconds())
 
     # ------------------------------------------------------------------ #
-    # Author-owned: rule decisions (core)
+    # Rule decisions (core)
     # ------------------------------------------------------------------ #
 
     def _passes_confidence(self, det: Detection) -> bool:
-        """True when the detection clears ``rules.min_confidence``.
+        """True when the detection clears ``rules.min_confidence`` (>=)."""
+        return det.confidence >= self._cfg.min_confidence
 
-        Contract: a strict comparison against the configured threshold; the
-        engine counts everything rejected here as gated, so this must be a
-        pure predicate with no side effects.
-        """
-        # TODO(user): compare detection confidence with rules.min_confidence.
-        raise NotImplementedError(
-            "RuleEngine._passes_confidence is author-owned (see docstring)"
-        )
+    def _night_evidence(self, frame: FrameRecord) -> dict[str, object]:
+        window = self._cfg.night_window
+        local = frame.timestamp.astimezone(ZoneInfo(window.tz))
+        return {
+            "local_time": local.strftime("%H:%M:%S"),
+            "night_window": f"{window.start}-{window.end} {window.tz}",
+        }
 
     def _check_night_person(self, frame: FrameRecord) -> list[Alert]:
-        """Alert on a person during the night window.
-
-        Contract: at most one WARNING per person episode (``_emit`` enforces
-        the cooldown), message ``NIGHT_PERSON_MSG``, evidence carrying the
-        local clock time and the configured window.
-        """
-        # TODO(user): decide when a person at night raises a WARNING.
-        raise NotImplementedError("RuleEngine._check_night_person is author-owned")
+        """WARNING for a person detected during the night window."""
+        if not self._is_night(frame.timestamp):
+            return []
+        alerts: list[Alert] = []
+        for det in frame.detections:
+            if det.label != "person":
+                continue
+            alert = self._emit(
+                rule_id="night_person",
+                severity=self._cfg.night_person.severity,
+                frame=frame,
+                message=format_message(NIGHT_PERSON_MSG, frame, zone=det.zone),
+                evidence=self._night_evidence(frame),
+                detection=det,
+            )
+            if alert is not None:
+                alerts.append(alert)
+        return alerts
 
     def _check_loitering(self, frame: FrameRecord) -> list[Alert]:
-        """Alert when a person stays in one zone beyond ``dwell_seconds``.
-
-        Contract: CRITICAL at night and WARNING by day, message
-        ``LOITERING_MSG``, evidence carrying ``measured_seconds`` and
-        ``threshold_seconds``. Shares the episode id with ``night_person`` for
-        the same person, so the two rows read as one escalation.
-        """
-        # TODO(user): decide when dwell crosses rules.loitering.dwell_seconds.
-        raise NotImplementedError("RuleEngine._check_loitering is author-owned")
+        """A person in one zone for at least ``dwell_seconds`` (>=)."""
+        cfg = self._cfg.loitering
+        night = self._is_night(frame.timestamp)
+        alerts: list[Alert] = []
+        for det in frame.detections:
+            if det.label != "person":
+                continue
+            zone = det.zone or frame.zone
+            dwell = self._age_seconds(det.track_id, zone, frame.timestamp)
+            if dwell < cfg.dwell_seconds:
+                continue
+            alert = self._emit(
+                rule_id="loitering",
+                severity=cfg.severity_night if night else cfg.severity_day,
+                frame=frame,
+                message=format_message(LOITERING_MSG, frame, zone=zone),
+                evidence={
+                    "measured_seconds": round(dwell, 1),
+                    "threshold_seconds": cfg.dwell_seconds,
+                },
+                detection=det,
+            )
+            if alert is not None:
+                alerts.append(alert)
+        return alerts
 
     def _check_restricted_zone(self, frame: FrameRecord) -> list[Alert]:
-        """Alert when a configured label enters a configured restricted zone.
-
-        Contract: fire once per episode entry, message ``RESTRICTED_ZONE_MSG``
-        with ``subject`` from ``Detection.subject()``; severity from
-        ``severity`` by day and ``severity_night`` at night.
-        """
-        # TODO(user): decide when a label enters a restricted zone.
-        raise NotImplementedError("RuleEngine._check_restricted_zone is author-owned")
+        """A configured label inside a configured restricted zone."""
+        cfg = self._cfg.restricted_zone_entry
+        night = self._is_night(frame.timestamp)
+        labels = {label.lower() for label in cfg.labels}
+        alerts: list[Alert] = []
+        for det in frame.detections:
+            zone = det.zone or frame.zone
+            if det.label.lower() not in labels or zone not in cfg.zones:
+                continue
+            alert = self._emit(
+                rule_id="restricted_zone_entry",
+                severity=cfg.severity_night if night else cfg.severity,
+                frame=frame,
+                message=format_message(
+                    RESTRICTED_ZONE_MSG, frame, zone=zone, subject=det.subject()
+                ),
+                evidence={"zone": zone, "restricted_zones": ",".join(cfg.zones)},
+                detection=det,
+            )
+            if alert is not None:
+                alerts.append(alert)
+        return alerts
 
     def _check_reentry(self, frame: FrameRecord) -> list[Alert]:
-        """Alert when a vehicle signature returns after a real absence.
+        """A vehicle signature returns, under a new track id, after an absence.
 
-        Contract: only vehicles; absence measured in seconds via
-        ``_absent_for`` and compared with ``absence_seconds``; the return must
-        fall within ``window_minutes``; message ``REENTRY_MSG`` with
-        ``first_hhmm`` from the earlier sighting. A different vehicle must not
-        fire even if it occupies the same zone.
+        Fires only when all of these hold: the vehicle was absent for at least
+        ``absence_seconds`` (a brief dropout is not an exit), the absence was
+        no longer than ``window_minutes``, and the track id is new (the same
+        track reappearing is the same visit). Two vehicles with the same
+        signature on site together never fire.
         """
-        # TODO(user): decide when a returning vehicle signature is a re-entry.
-        raise NotImplementedError("RuleEngine._check_reentry is author-owned")
+        cfg = self._cfg.reentry
+        ts = frame.timestamp
+        vehicle_labels = {label.lower() for label in cfg.vehicle_labels}
+        alerts: list[Alert] = []
+        for det in frame.detections:
+            if det.label.lower() not in vehicle_labels:
+                continue
+            signature = det.signature_key()
+            absent = self._absent_for(signature, ts)
+            record = self._vehicles.get(signature)
+            if record is None:
+                self._vehicles[signature] = _VehicleRecord(ts, ts, {det.track_id})
+                continue
+
+            returned = absent is not None and absent >= cfg.absence_seconds
+            if returned and det.track_id not in record.tracks and absent <= cfg.window_minutes * 60:
+                alert = self._emit(
+                    rule_id="vehicle_reentry",
+                    severity="WARNING",
+                    frame=frame,
+                    message=format_message(
+                        REENTRY_MSG,
+                        frame,
+                        zone=det.zone,
+                        subject=det.subject(),
+                        first_hhmm=record.visit_first.astimezone(UTC).strftime("%H:%M"),
+                    ),
+                    evidence={
+                        "absent_seconds": round(absent, 1),
+                        "window_minutes": cfg.window_minutes,
+                        "previous_track_ids": ",".join(sorted(record.tracks)),
+                        "signature": signature,
+                    },
+                    detection=det,
+                )
+                if alert is not None:
+                    alerts.append(alert)
+
+            if returned:  # a new visit begins
+                record.visit_first = ts
+                record.tracks = {det.track_id}
+            else:
+                record.tracks.add(det.track_id)
+            record.last = max(record.last, ts)
+        return alerts
 
     # ------------------------------------------------------------------ #
-    # Author-owned: optional rules (deferred, disabled by default)
+    # Optional rules (deferred, disabled by default)
     # ------------------------------------------------------------------ #
 
     def _check_vehicle_blocking(self, frame: FrameRecord) -> list[Alert]:
-        """Deferred: vehicle stationary in the gate beyond ``block_seconds``.
-
-        Contract: only runs when ``rules.optional.vehicle_blocking_gate.enabled``;
-        message ``VEHICLE_BLOCKING_MSG``.
-        """
-        # TODO(user): deferred rule: vehicle stationary in the gate.
+        """Deferred: vehicle stationary in the gate beyond ``block_seconds``."""
         raise NotImplementedError(
             "vehicle_blocking_gate is deferred and disabled in config.yaml"
         )
 
     def _check_group_night(self, frame: FrameRecord) -> list[Alert]:
-        """Deferred: a group of people at night in one zone.
-
-        Contract: only runs when ``rules.optional.group_of_people_night.enabled``;
-        message ``GROUP_NIGHT_MSG`` with the group size.
-        """
-        # TODO(user): deferred rule: group of people at night.
+        """Deferred: a group of people at night in one zone."""
         raise NotImplementedError(
             "group_of_people_night is deferred and disabled in config.yaml"
         )

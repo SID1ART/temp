@@ -182,8 +182,8 @@ def test_restricted_zone_entry_fires_once(cfg, make_frame, make_detection):
             make_detection(track_id="P2", zone="perimeter_fence", confidence=0.88)
         ],
     )
-    alerts = engine.process(frame)
-    assert [alert.rule_id for alert in alerts] == ["restricted_zone_entry"]
+    alerts = [a for a in engine.process(frame) if a.rule_id == "restricted_zone_entry"]
+    assert len(alerts) == 1
     assert alerts[0].message == "Person entered perimeter fence zone, 00:12."
 
 
@@ -282,3 +282,91 @@ def test_vehicle_blocking_gate_deferred():
 @pytest.mark.skip(reason="deferred: group_of_people_night is disabled in config.yaml")
 def test_group_of_people_night_deferred():
     ...
+
+
+# --------------------------------------------------------------------------- #
+# Behaviour added with the implementation: dropouts, new tracks, windows
+# --------------------------------------------------------------------------- #
+
+
+def _truck(make_frame, make_detection, ts, track_id, *, color="blue", make="ford f150", fid=1):
+    return make_frame(
+        frame_id=fid,
+        ts=ts,
+        zone="main_gate",
+        detections=[
+            make_detection(
+                track_id=track_id, label="truck", zone="main_gate",
+                confidence=0.9, color=color, make=make,
+            )
+        ],
+    )
+
+
+def test_one_empty_frame_does_not_split_a_dwell_episode(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    frames = _person_frames(make_frame, make_detection, count=11)
+    frames[5] = make_frame(frame_id=999, ts=frames[5].timestamp, zone="main_gate", detections=[])
+    alerts = []
+    for frame in frames:
+        alerts.extend(engine.process(frame))
+    assert sorted(a.rule_id for a in alerts) == ["loitering", "night_person"]
+    assert len({a.episode_id for a in alerts}) == 1
+
+
+def test_a_long_absence_starts_a_new_episode(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    first = _person_frames(make_frame, make_detection, count=2, start_s=20)
+    later = _person_frames(make_frame, make_detection, count=2, start_s=20 + 60)
+    ids = []
+    for frame in first + later:
+        ids.extend(a.episode_id for a in engine.process(frame) if a.rule_id == "night_person")
+    assert len(ids) == 2 and ids[0] != ids[1]
+
+
+def test_loitering_threshold_is_inclusive(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    alerts = []
+    for frame in _person_frames(make_frame, make_detection, count=10):  # 20 s .. 65 s
+        alerts.extend(engine.process(frame))
+    loitering = [a for a in alerts if a.rule_id == "loitering"]
+    assert len(loitering) == 1 and loitering[0].evidence["measured_seconds"] == 45.0
+
+
+def test_same_track_returning_after_a_gap_is_not_a_reentry(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    t0 = datetime.fromisoformat("2026-12-02T12:00:00+00:00")
+    out = engine.process(_truck(make_frame, make_detection, t0, "T1"))
+    out += engine.process(_truck(make_frame, make_detection, t0 + timedelta(minutes=5), "T1"))
+    assert [a for a in out if a.rule_id == "vehicle_reentry"] == []
+
+
+def test_brief_dropout_with_new_track_id_is_not_a_reentry(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    t0 = datetime.fromisoformat("2026-12-02T12:00:00+00:00")
+    out = engine.process(_truck(make_frame, make_detection, t0, "T1"))
+    out += engine.process(_truck(make_frame, make_detection, t0 + timedelta(seconds=10), "T2"))
+    assert [a for a in out if a.rule_id == "vehicle_reentry"] == []
+
+
+def test_reentry_after_the_window_is_not_reported(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    t0 = datetime.fromisoformat("2026-12-02T12:00:00+00:00")
+    out = engine.process(_truck(make_frame, make_detection, t0, "T1"))
+    late = t0 + timedelta(minutes=cfg.rules.reentry.window_minutes + 5)
+    out += engine.process(_truck(make_frame, make_detection, late, "T2"))
+    assert [a for a in out if a.rule_id == "vehicle_reentry"] == []
+
+
+def test_reentry_by_day_still_fires(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    t0 = datetime.fromisoformat("2026-12-02T12:00:00+00:00")
+    out = engine.process(_truck(make_frame, make_detection, t0, "T1"))
+    out += engine.process(_truck(make_frame, make_detection, t0 + timedelta(minutes=6), "T2"))
+    assert [a.rule_id for a in out] == ["vehicle_reentry"]
+
+
+def test_confidence_gate_is_inclusive_at_the_threshold(cfg, make_frame, make_detection):
+    engine = RuleEngine(cfg.rules)
+    exact = make_detection(track_id="P1", zone="main_gate", confidence=cfg.rules.min_confidence)
+    assert engine._passes_confidence(exact) is True

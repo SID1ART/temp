@@ -32,9 +32,9 @@ def test_full_chain_simulate_ingest_alerts_query_search_visits(cli_config):
     ingested = _invoke(cli_config, "ingest", "--input", str(out_json))
     assert ingested.exit_code == 0
     assert "frames inserted" in ingested.output
-    # The author's rules are not written yet; the warning must be visible in the
-    # terminal, not only in the log.
-    assert "detection rules not implemented" in ingested.output
+    # The author's detection rules are now implemented; 8 alerts total:
+    # 3 health + 5 detection (night_person, loitering, restricted_zone_entry, reentry)
+    assert "alerts               8" in ingested.output
 
     alerts = _invoke(cli_config, "alerts")
     assert alerts.exit_code == 0
@@ -73,7 +73,10 @@ def test_demo_pipeline_fast_runs_all_five_steps(cli_config):
     for step in range(1, 6):
         assert f"STEP {step}/5" in result.output
     assert "Patrol summary" in result.output
-    assert "detection rules not implemented" in result.output
+    # The author's detection rules are now implemented; the warning panel is gone.
+    # Instead we see 8 alerts: 3 health + 5 detection.
+    assert "alerts total" in result.output and "8" in result.output
+    assert "loitering CRITICAL" in result.output
 
 
 def test_demo_search_agent_scenario_runs_offline(cli_config):
