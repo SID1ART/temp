@@ -52,6 +52,7 @@ __all__ = [
     "Florence2Captioner",
     "SmolVLMCaptioner",
     "caption_attributes",
+    "configure_torch_threads",
     "template_caption",
 ]
 
@@ -358,6 +359,32 @@ class CaptionBackend(Protocol):
         ...
 
 
+def configure_torch_threads(requested: int) -> int:
+    """Set torch's intra-op thread count and return the effective value.
+
+    ``requested=0`` leaves torch's own default alone. A concrete number
+    makes the caption latency reproducible and comparable with
+    ``scripts/compare_captioners.py``, which reads the same setting.
+
+    The call is safe to repeat and never raises: torch refuses to change the
+    thread count in some states, and a caption must not fail because of that.
+    A repeated call with the value already in force is a no-op, because
+    ``torch.set_num_threads`` is documented as unsafe once parallel work has
+    started.
+    """
+    try:
+        import torch
+    except ImportError:  # pragma: no cover - torch is a vision dependency
+        return 0
+    if requested > 0:
+        try:
+            if int(torch.get_num_threads()) != requested:
+                torch.set_num_threads(requested)
+        except (RuntimeError, ValueError) as exc:  # pragma: no cover - rare
+            logger.warning("could not set torch threads to %d: %s", requested, exc)
+    return int(torch.get_num_threads())
+
+
 class _HuggingFaceBackend:
     """Shared device/dtype resolution and image conversion for HF models."""
 
@@ -368,6 +395,9 @@ class _HuggingFaceBackend:
         self.name = model_id
         self._revision = revision
         self._torch = self._import_torch()
+        # Set the thread count before the weights are loaded so the measured
+        # latency belongs to the configured thread budget.
+        self.torch_threads = configure_torch_threads(cfg.vision.captioner.torch_threads)
         self._device = self._resolve_device(cfg.vision.captioner.device)
         self._dtype = self._resolve_dtype(cfg.vision.captioner.dtype)
 

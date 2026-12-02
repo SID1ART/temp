@@ -24,6 +24,7 @@ ordering used to make runs reproducible.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,7 @@ import supervision as sv
 from ..config import AppConfig
 from ..models import Detection, normalise_text
 from .attributes import dominant_color
+from .captioner import configure_torch_threads
 from .sampler import SampledFrame
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,7 @@ __all__ = [
     "FrameDetections",
     "TrackedObject",
     "VisionEvent",
+    "configure_ultralytics_threads",
 ]
 
 EventKind = Literal["new_track", "zone_entry", "dwell_threshold"]
@@ -157,6 +160,46 @@ class DetectorStats:
             f"new={self.new_tracks} zone_entries={self.zone_entries} "
             f"dwell={self.dwell_events}"
         )
+
+
+def configure_ultralytics_threads(requested: int) -> int:
+    """Align Ultralytics' own thread budget with the configured one.
+
+    ``ultralytics.utils.torch_utils.select_device`` calls
+    ``torch.set_num_threads(cpu_threads(NUM_THREADS))`` whenever the device
+    is CPU, and ``NUM_THREADS`` defaults to ``min(8, cpu_count() - 1)`` -
+    8 on this 16-core machine. Left alone, the detector silently shrinks
+    the thread budget after every inference, so the caption that follows
+    would run with a different budget than
+    ``scripts/compare_captioners.py`` measures.
+
+    The constant is patched where it is defined and where
+    ``torch_utils`` imported it by value, and the patch happens **before**
+    any parallel work has started: ``torch.set_num_threads`` is documented
+    as unsafe once threads are running, and calling it between the
+    detection and the caption made a caption take half an hour instead of
+    23 seconds.
+
+    The ``OMP_NUM_THREADS``/``MKL_NUM_THREADS`` environment variables are
+    cleared as well. Ultralytics sets ``OMP_NUM_THREADS=1`` when it is
+    imported, and the comparison script clears the same variables for its
+    worker, so dropping them here keeps the two measurements comparable.
+
+    Returns:
+        The effective torch intra-op thread count.
+    """
+    if requested <= 0:
+        return 0
+    try:
+        import ultralytics.utils
+        import ultralytics.utils.torch_utils
+    except ImportError:  # pragma: no cover - ultralytics is a vision dependency
+        return 0
+    ultralytics.utils.NUM_THREADS = requested
+    ultralytics.utils.torch_utils.NUM_THREADS = requested
+    os.environ.pop("OMP_NUM_THREADS", None)
+    os.environ.pop("MKL_NUM_THREADS", None)
+    return configure_torch_threads(requested)
 
 
 class Detector:

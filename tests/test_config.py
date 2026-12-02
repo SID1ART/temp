@@ -115,6 +115,72 @@ def test_missing_config_names_the_places_it_looked(tmp_path, monkeypatch):
     assert "looked in" in str(excinfo.value)
 
 
+def test_the_video_database_is_separate_from_the_patrol_database(cfg):
+    """A clip must never land in the simulated patrol database."""
+    assert cfg.paths.video_db != cfg.paths.db
+    assert cfg.paths.video_db.name == "video.db"
+
+
+def test_the_torch_thread_count_is_configurable(cfg):
+    """The caption latency is only reproducible if the thread count is pinned."""
+    assert cfg.vision.captioner.torch_threads >= 0
+    assert cfg.vision.captioner.torch_threads == 12
+
+
+def test_a_child_config_overrides_only_what_it_states(tmp_path, config_path):
+    """``extends`` merges, so a variant only has to state what it changes."""
+    (tmp_path / "config.yaml").write_text(
+        config_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    target = tmp_path / "config.video.yaml"
+    target.write_text(
+        "extends: config.yaml\n"
+        "rules:\n  loitering:\n    dwell_seconds: 3.0\n"
+        "simulator:\n  frame_interval_s: 1.0\n",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(target)
+
+    assert cfg.rules.loitering.dwell_seconds == 3.0
+    # Everything else is inherited untouched.
+    assert cfg.rules.min_confidence == 0.60
+    assert set(cfg.vision.zones) == {"main_gate", "dock", "perimeter_fence"}
+    assert cfg.vision.captioner.model == "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+
+
+def test_the_shipped_video_config_is_a_demo_variant(config_path):
+    """``config.video.yaml`` must load and must lower the dwell."""
+    video_config = config_path.parent / "config.video.yaml"
+
+    cfg = load_config(video_config)
+
+    assert cfg.rules.loitering.dwell_seconds < 45
+    assert cfg.simulator.frame_interval_s < cfg.rules.loitering.dwell_seconds
+
+
+def test_an_extends_cycle_is_an_error(tmp_path):
+    first = tmp_path / "a.yaml"
+    second = tmp_path / "b.yaml"
+    first.write_text("extends: b.yaml\n", encoding="utf-8")
+    second.write_text("extends: a.yaml\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(first)
+
+    assert "cycle" in str(excinfo.value)
+
+
+def test_a_missing_extended_config_is_an_error(tmp_path):
+    target = tmp_path / "child.yaml"
+    target.write_text("extends: nope.yaml\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(target)
+
+    assert "extended config not found" in str(excinfo.value)
+
+
 def test_dotenv_supplies_llm_settings(tmp_path, config_path, monkeypatch):
     """A .env next to the config fills in the LLM settings."""
     for name in ("LLM_MODEL", "LLM_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):

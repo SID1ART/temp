@@ -1,0 +1,36 @@
+# Demo configuration for the video scenario.
+#
+# This file is a DEMO SETTING, not a production threshold. It extends
+# config.yaml and only overrides what the recording needs:
+#
+#   * a shorter loitering dwell, so the rule (once rules.py is implemented)
+#     fires early enough to be visible in a short clip;
+#   * the lower dwell also shortens the captioner's dwell trigger, because
+#     vision.captioner.dwell_threshold_s is null and falls back to the rule;
+#   * a matching simulator interval, so the config still satisfies the
+#     internal-consistency check that a dwell must be observable in the
+#     simulation. The simulator is not used in the video scenario.
+#
+# Everything else - thresholds, zones, paths, model settings - comes from
+# config.yaml, so there is still exactly one place to audit.
+#
+# Use it with:
+#     python -m drone_agent process-video --config config.video.yaml
+#     python -m drone_agent demo --scenario video --config config.video.yaml
+#
+# The frames still go into paths.video_db (data/video.db), never into the
+# simulated patrol database.
+
+extends: config.yaml
+
+rules:
+  loitering:
+    # DEMO SETTING: 45 s in config.yaml. Short clips never reach 45 s, so
+    # the recording would show nothing. Raise it back for real footage.
+    dwell_seconds: 3.0
+
+simulator:
+  # Keeps "dwell must be observable in simulation" true for the shorter
+  # dwell above. The video path samples at vision.tracking_fps (10 fps),
+  # so a 3 s dwell is comfortably observable there.
+  frame_interval_s: 1.0

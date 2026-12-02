@@ -1,0 +1,27 @@
+{
+  "generated": "2026-12-02T11:13:25+00:00",
+  "video": "data\\clip.mp4",
+  "torch_threads": 12,
+  "models": [
+    {
+      "model": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+      "revision": "4cde9d208e19519c36917aa170fffc7e381aa0ad",
+      "load_s": 12.734181600011652,
+      "mean_latency_s": 63.65355280000222,
+      "p95_latency_s": 98.20145698499762,
+      "peak_rss_mb": 1544.978432,
+      "torch_threads": 12,
+      "frames": 4
+    },
+    {
+      "model": "HuggingFaceTB/SmolVLM2-256M-Video-Instruct",
+      "revision": "9cda5c165b28c68a52e9bb542d2b89f0f6963709",
+      "load_s": 8.280971899992437,
+      "mean_latency_s": 21.356354574996658,
+      "p95_latency_s": 23.470369854997262,
+      "peak_rss_mb": 1452.78976,
+      "torch_threads": 12,
+      "frames": 4
+    }
+  ]
+}

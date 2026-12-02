@@ -15,9 +15,17 @@
 # It is the environment every number in docs/ was measured in.
 #
 # Notes:
-#   * On Linux/macOS the PyPI torch wheel bundles CUDA. Install the CPU build
-#     first if you do not want it:
+#   * No local version tags are used. There is no `+cpu` or `+cu` suffix
+#     anywhere in this file, so `pip install -r requirements-lock.txt`
+#     resolves the same way on every platform.
+#   * torch is pinned as `torch==2.15.0` and is installed from PyPI. On
+#     Linux and macOS the PyPI wheel bundles CUDA, which is a much larger
+#     download than the CPU build. Install the CPU build FIRST if you do not
+#     want it:
 #         pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+#     then install this file; pip will see the requirement is already
+#     satisfied and leave it alone.
+#   * On Windows the PyPI wheel is already the CPU build.
 #   * A few pins are platform wheels (polars-runtime-32, colorama, tzdata);
 #     pip resolves the matching build for your platform.
 

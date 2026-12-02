@@ -121,13 +121,52 @@ def test_unknown_demo_scenario_is_an_error(cli_config):
 
 
 def test_unimplemented_commands_exit_with_status_two(cli_config):
-    for args in (
-        ("process-video",),
-        ("benchmark",),
-    ):
+    for args in (("benchmark",),):
         result = _invoke(cli_config, *args)
         assert result.exit_code == 2, args
         assert "not implemented yet" in result.output
+
+
+def test_process_video_without_a_clip_reports_clearly(cli_config):
+    """The command exists now; a missing clip must be a clear error."""
+    result = _invoke(cli_config, "process-video", "--video", str(cli_config.parent / "no.mp4"))
+
+    assert result.exit_code == 2
+    # Either the vision extras are missing or the clip does not exist.
+    assert "not installed" in result.output or "video not found" in result.output
+
+
+def test_the_read_commands_accept_a_database_option(cli_config, tmp_path):
+    """``--db`` lets an analyst query the clip database after a run."""
+    other_db = tmp_path / "other.db"
+    conn = connect(other_db)
+    try:
+        init_db(conn)
+    finally:
+        conn.close()
+
+    for args in (
+        ("alerts",),
+        ("query",),
+        ("search", "anything"),
+        ("visits",),
+        ("summary",),
+    ):
+        result = _invoke(cli_config, *args, "--db", str(other_db))
+        assert result.exit_code == 0, args
+
+
+def test_the_video_demo_scenario_is_offered(cli_config):
+    """The scenario must at least be recognised.
+
+    ``cli_config`` points ``vision.video`` at a path inside ``tmp_path`` that
+    does not exist, so the scenario reports the missing clip instead of
+    running the model.
+    """
+    result = _invoke(cli_config, "demo", "--scenario", "video", "--fast")
+
+    assert result.exit_code in (0, 2)
+    assert "unknown scenario" not in result.output
 
 
 def test_agent_without_a_key_reports_clearly(cli_config):

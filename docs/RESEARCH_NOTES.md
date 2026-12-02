@@ -82,6 +82,90 @@ which are covered by the project's own tests.
 - The detector's `conf` is a recall floor for the tracker (0.30), not the alert
   gate. `rules.min_confidence` (0.60) remains the only threshold that decides
   whether an observation is trustworthy enough to alert on.
+- A clip and a simulated patrol cannot share one database. `frames.frame_id`
+  is the primary key and the simulator already uses 0...293, so video frames
+  would be dropped by the duplicate-frame guard. The fix is a second database
+  (`paths.video_db`), not a frame-id offset: an offset would leave the two
+  sources sharing one table, one set of visits and one summary timeline, and
+  the analyst could not tell a clip frame from a patrol frame.
+- Every read command takes `--db`, because a clip is only useful if the same
+  search, alert and summary tools can be pointed at it.
+- The frame-level zone of a clip frame is resolved in this order: the zone of
+  the first detected object, then the zone whose polygon contains the frame
+  centre (the camera is on the drone, so the view centre is the best proxy
+  for where the drone is), then `vision.telemetry.fallback_zone`. A clip has
+  no GPS, so the last case is a deliberate "not in a named zone".
+- Clip telemetry is synthesised and the position jitter defaults to `0`. A
+  video file carries no GPS, no altitude and no battery reading; the clock
+  and the battery are interpolated from the source timestamp, but inventing
+  a position would be inventing evidence. The jitter is derived from the seed
+  *and the timestamp*, so it does not depend on the order the frames arrive
+  in.
+- `vision.captioner.torch_threads` pins the torch intra-op thread count.
+  Without it the caption latency depends on the machine: torch defaults to
+  12 threads on this 16-core box, and the same model is slower on a smaller
+  one. The pipeline and `scripts/compare_captioners.py` read the same
+  setting, which is what makes their latency numbers comparable.
+- **The detector silently steals the thread budget.**
+  `ultralytics.utils.torch_utils.select_device()` calls
+  `torch.set_num_threads(cpu_threads(NUM_THREADS))` - 8 threads on this
+  16-core machine - whenever the device is CPU, and `NUM_THREADS` defaults
+  to `min(8, cpu_count() - 1)`. Measured: the thread count was 12 after the
+  config was applied and **8** after the first detection. The first
+  in-pipeline measurement was therefore a misleading `mean 27.3s,
+  p95 32.9s` against the comparison script's `mean 22.72s`, and the gap
+  was the thread count, not the model.
+- **The obvious fix is a trap.** Re-applying
+  `torch.set_num_threads(12)` after every detection - so the caption runs
+  with the configured budget - made a caption take **half an hour**
+  instead of 23 seconds. The process sat at 12 % CPU with no network
+  traffic: `torch.set_num_threads` is documented as unsafe once parallel
+  work has started, and resizing the pool between the detection and the
+  caption wrecked the OpenMP runtime.
+- The fix that works is to configure the budget **once, before any
+  parallel work**, and to stop the detector from changing it:
+  `configure_ultralytics_threads()` patches `NUM_THREADS` in
+  `ultralytics.utils` *and* in `ultralytics.utils.torch_utils` (which
+  imported the constant by value), then sets torch's thread count once.
+  The detector now asks for the same number the config wants, so nothing
+  changes mid-run. `configure_torch_threads()` also skips the call when
+  the value is already in force, so repeating it is free.
+- Ultralytics also sets `OMP_NUM_THREADS=1` in the environment when it is
+  imported. `scripts/compare_captioners.py` clears `OMP_NUM_THREADS` and
+  `MKL_NUM_THREADS` for the worker subprocess, because a worker that
+  inherits them runs every caption about six times slower and the latency
+  comparison stops being representative. The pipeline clears the same two
+  variables, so both measurements run under the same conditions.
+- The caption cache is keyed by the video hash, the model, the revision,
+  the prompt and the frame index. Clearing `data/cache/` makes a re-run
+  cost real model calls again, which is what the VIDEO_CHECKLIST asks for
+  before a recording.
+- **The machine's memory decides the caption latency.** SmolVLM2-500M in
+  fp32 is ~2 GB of weights; the pipeline process reaches 4.0 GB private
+  (caption model + detector + torch runtime) and the comparison worker
+  4.3 GB. On this 8 GB box the working set is trimmed to 263 MB while
+  3.7 GB of the pagefile is in use, so every caption pages the weights
+  back in. Measured in the same window: the comparison worker reported
+  `mean 63.65s, p95 98.20s` for the 500M model and `mean 21.36s,
+  p95 23.47s` for the 256M one; an earlier run on the same box, with
+  more free memory, reported `22.72s` and `18.71s`. The model, not the
+  code, is the same in both cases. The README says so, and the two
+  numbers are always reported together.
+- Re-running a clip into a **video database that already holds it** inserts
+  nothing: `frames.frame_id` is the primary key and the duplicate-frame
+  guard skips the rows. That is the ordinary ingest behaviour and it was
+  left alone on purpose. Delete `data/video.db` (or run
+  `demo --scenario video`, which resets it first) before a run whose
+  captions should replace the stored ones.
+- The annotated video tries `mp4v`, then `avc1` (H.264), then `MJPG` / `FFV1`
+  in an `.avi` container, and keeps the first codec that opens. The suite
+  reads the written file back with OpenCV and checks that every frame
+  decodes, because "the file exists" is not the same as "the file plays".
+- A config may name another with `extends:`, and the named file is read first
+  and the child merged over it. `config.video.yaml` is a demo variant that
+  only lowers the loitering dwell. A full duplicate of `config.yaml` was
+  rejected: two files with the same content drift apart, and the drift is
+  invisible until a threshold differs.
 
 ## Tested versions (recorded after install)
 

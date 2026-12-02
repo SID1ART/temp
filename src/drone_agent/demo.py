@@ -53,7 +53,10 @@ except Exception:  # pragma: no cover - defensive: the package always imports
 
 __all__ = [
     "run_pipeline",
+    "run_video_demo",
     "reset_outputs",
+    "reset_video_outputs",
+    "load_comparison",
     "warn_if_rules_unimplemented",
     "run_search_agent_demo",
     "SEVERITIES",
@@ -157,6 +160,245 @@ def _summary_table(conn, report) -> Table:
     return table
 
 
+def reset_video_outputs(cfg: AppConfig, console: Console) -> None:
+    """Remove the video database so the next clip run starts clean.
+
+    The video database is separate from the simulated patrol database on
+    purpose, so it gets its own reset helper.
+    """
+    targets = [
+        cfg.paths.video_db,
+        Path(f"{cfg.paths.video_db}-wal"),
+        Path(f"{cfg.paths.video_db}-shm"),
+    ]
+    removed = 0
+    for target in targets:
+        if target.exists():
+            target.unlink()
+            removed += 1
+    console.print(f"reset: removed {removed} video database file(s)")
+
+
+def load_comparison(path: Path) -> dict | None:
+    """Read the machine-readable model comparison, if it exists.
+
+    ``scripts/compare_captioners.py`` writes the markdown report for the
+    repository and a JSON sidecar for the terminal. When the sidecar is
+    missing the caller says which script to run instead of inventing numbers.
+    """
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _comparison_path() -> Path:
+    """Locate ``docs/MODEL_COMPARISON.json`` without depending on the cwd.
+
+    The source tree comes first (an editable install or a direct checkout),
+    then the working directory (a wheel install run from the project
+    directory).
+    """
+    candidates = (
+        Path(__file__).resolve().parents[2] / "docs" / "MODEL_COMPARISON.json",
+        Path.cwd() / "docs" / "MODEL_COMPARISON.json",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+def _comparison_table(comparison: dict) -> Table:
+    """Build the terminal table for the model comparison."""
+    table = Table(
+        show_header=True,
+        header_style="bold",
+        title="Model comparison",
+        title_justify="left",
+    )
+    table.add_column("model")
+    table.add_column("revision")
+    table.add_column("load (s)", justify="right")
+    table.add_column("mean (s)", justify="right")
+    table.add_column("p95 (s)", justify="right")
+    table.add_column("peak RSS (MB)", justify="right")
+    for row in comparison.get("models", []):
+        table.add_row(
+            str(row.get("model", "")),
+            str(row.get("revision") or "default"),
+            f"{float(row.get('load_s', 0.0)):.1f}",
+            f"{float(row.get('mean_latency_s', 0.0)):.2f}",
+            f"{float(row.get('p95_latency_s', 0.0)):.2f}",
+            f"{float(row.get('peak_rss_mb', 0.0)):.0f}",
+        )
+    return table
+
+
+def run_video_demo(
+    cfg: AppConfig,
+    console: Console,
+    *,
+    fast: bool = False,
+    pause_seconds: float | None = None,
+    template: bool = False,
+) -> dict:
+    """Run the video scenario: reset, plan, process, stats, alerts, comparison.
+
+    The clip comes from ``vision.video``. The frames go into
+    ``paths.video_db``, never into the simulated patrol database, so both can
+    coexist.
+    """
+    seconds = (
+        0.0
+        if fast
+        else (
+            pause_seconds
+            if pause_seconds is not None
+            else cfg.demo.pause_seconds
+        )
+    )
+
+    def pause() -> None:
+        _pause(seconds)
+
+    total = 6
+    console.print()
+
+    _banner(console, 1, total, "Reset the video database")
+    reset_video_outputs(cfg, console)
+    console.print(f"[dim]database: {cfg.paths.video_db}[/dim]")
+    pause()
+
+    _banner(console, 2, total, "Caption plan")
+    captioner = cfg.vision.captioner
+    console.print(
+        f"backend [bold]{captioner.backend}[/bold] | model [bold]{captioner.model}[/bold]"
+    )
+    console.print(
+        f"[dim]budget: {captioner.max_captions} call(s), "
+        f"~{captioner.max_captions * captioner.expected_latency_s:.0f}s, "
+        f"limit {captioner.max_caption_minutes:.0f} min[/dim]"
+    )
+    console.print(
+        f"[dim]torch threads: {captioner.torch_threads or 'torch default'}[/dim]"
+    )
+    console.print(
+        "[dim]the estimate is what the pipeline plans before it starts; "
+        "the caption cache makes a re-run free[/dim]"
+    )
+    pause()
+
+    _banner(console, 3, total, "Process the clip")
+    try:
+        from .vision.pipeline import process_video as run_video
+    except ImportError as exc:
+        console.print(
+            f"[red]the vision extras are not installed:[/red] {exc}\n"
+            "[dim]pip install -r requirements-vision.txt[/dim]"
+        )
+        return {}
+
+    source = cfg.vision.video
+    if not source.is_file():
+        console.print(f"[red]video not found:[/red] {source}")
+        console.print(
+            "[dim]put a clip in data/clips/ and point vision.video at it[/dim]"
+        )
+        return {}
+
+    console.print(f"[dim]clip: {source}[/dim]")
+    run = run_video(cfg, source, template=template)
+
+    stats = run.pipeline.stats
+    gating = Table(show_header=True, header_style="bold", title="Gating stats")
+    gating.add_column("counter")
+    gating.add_column("value", justify="right")
+    gating.add_row("frames read", str(stats.frames_read))
+    gating.add_row("frames tracked", str(stats.frames_tracked))
+    gating.add_row("motion frames", str(stats.frames_motion))
+    gating.add_row("skipped by difference gate", str(stats.frames_no_motion))
+    gating.add_row("sent to the VLM", str(stats.frames_vlm))
+    gating.add_row("template captions", str(stats.frames_template))
+    gating.add_row("caption cache hits", str(stats.frames_cached))
+    gating.add_row("frames saved", str(stats.frames_saved))
+    gating.add_row("detections", str(stats.detections))
+    gating.add_row("torch threads", str(stats.torch_threads))
+    gating.add_row("elapsed", f"{stats.elapsed_s:.1f}s")
+    console.print(gating)
+
+    caption_stats = run.pipeline.caption_stats
+    if caption_stats is not None and caption_stats.latencies:
+        console.print(
+            f"[dim]caption latency in this pipeline: "
+            f"mean {caption_stats.mean_latency():.1f}s, "
+            f"p95 {caption_stats.p95_latency():.1f}s[/dim]"
+        )
+    if run.pipeline.annotated_video is not None:
+        console.print(
+            f"[bold]annotated video:[/bold] {run.pipeline.annotated_video} "
+            f"({stats.annotated_frames} frame(s))"
+        )
+    pause()
+
+    _banner(console, 4, total, "Search the clip")
+    conn = _demo_conn(cfg, cfg.paths.video_db)
+    try:
+        frames = by_object_text(conn, "person", limit=5)
+        for row in frames:
+            console.print(
+                f"  [cyan]{row.timestamp.strftime('%H:%M:%S')}[/cyan] "
+                f"{human_zone(row.zone)}  {row.caption}",
+                highlight=False,
+            )
+        console.print(f"[dim]{len(frames)} frame(s)[/dim]")
+    finally:
+        conn.close()
+    pause()
+
+    _banner(console, 5, total, "Alerts and summary")
+    conn = _demo_conn(cfg, cfg.paths.video_db)
+    try:
+        stored = fetch_alerts(conn)
+        for alert in stored:
+            console.print(format_alert(alert), highlight=False)
+        if not stored:
+            console.print("[dim]no alerts[/dim]")
+        summary_rows = build_summaries(conn, cfg)
+        written = write_summaries(conn, summary_rows)
+        console.print(f"[dim]wrote {written} summary row(s)[/dim]")
+        console.print(f"[bold]One sentence:[/bold] {video_summary(conn, cfg)}")
+        counts = {
+            "frames": count_rows(conn, "frames"),
+            "objects": count_rows(conn, "objects"),
+            "visits": count_rows(conn, "visits"),
+            "alerts": count_rows(conn, "alerts"),
+            "summaries": count_rows(conn, "summaries"),
+        }
+    finally:
+        conn.close()
+    pause()
+
+    _banner(console, 6, total, "Model comparison")
+    comparison = load_comparison(_comparison_path())
+    if comparison is None:
+        console.print(
+            "[dim]no comparison report yet; run "
+            "scripts/compare_captioners.py --video <clip>[/dim]"
+        )
+    else:
+        console.print(_comparison_table(comparison))
+        console.print(
+            f"[dim]generated {comparison.get('generated', 'unknown')}; "
+            "the correct? column in docs/MODEL_COMPARISON.md is filled in by hand[/dim]"
+        )
+
+    return counts
+
+
 def run_pipeline(cfg: AppConfig, console: Console, *, pause_seconds: float = 0.0) -> dict:
     """Run the five demo steps and return the counts used by the summary."""
     reset_outputs(cfg, console)
@@ -227,8 +469,8 @@ def run_pipeline(cfg: AppConfig, console: Console, *, pause_seconds: float = 0.0
     return counts
 
 
-def _demo_conn(cfg: AppConfig):
-    conn = connect(cfg.paths.db)
+def _demo_conn(cfg: AppConfig, db: Path | None = None):
+    conn = connect(db if db is not None else cfg.paths.db)
     init_db(conn)
     return conn
 

@@ -3,13 +3,14 @@
 Presentation only: every command loads the config, delegates to a library
 function and renders the result. No thresholds are duplicated here.
 
-Commands that are not implemented yet (``process-video``, ``benchmark``) exist
-and exit with status 2 instead of silently doing nothing, so a scripted demo
-fails loudly rather than appearing to work.
+Commands that are not implemented yet (``benchmark``) exist and exit with
+status 2 instead of silently doing nothing, so a scripted demo fails loudly
+rather than appearing to work.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 from datetime import date as date_type
@@ -18,6 +19,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
 from . import demo as demo_module
@@ -56,6 +58,12 @@ console = Console(emoji=False)
 
 ConfigOption = typer.Option(None, "--config", help="Path to config.yaml (default: repo root).")
 
+DbOption = typer.Option(
+    None,
+    "--db",
+    help="Database to read (default: paths.db; use paths.video_db for a clip).",
+)
+
 
 def _cfg(path: Path | None) -> AppConfig:
     try:
@@ -65,8 +73,8 @@ def _cfg(path: Path | None) -> AppConfig:
         raise typer.Exit(2) from exc
 
 
-def _open_db(cfg: AppConfig) -> sqlite3.Connection:
-    conn = connect(cfg.paths.db)
+def _open_db(cfg: AppConfig, db: Path | None = None) -> sqlite3.Connection:
+    conn = connect(db if db is not None else cfg.paths.db)
     init_db(conn)
     return conn
 
@@ -217,11 +225,12 @@ def alerts(
         None, "--severity", help="INFO, WARNING or CRITICAL."
     ),
     explain: bool = typer.Option(False, "--explain", help="Show evidence for each alert."),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """List stored alerts, oldest first."""
     cfg = _cfg(config)
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         rows = fetch_alerts(conn, severity=severity.upper() if severity else None)
     finally:
@@ -241,11 +250,12 @@ def query(
         None, "--date", help="Anchor time-only --from/--to to this YYYY-MM-DD."
     ),
     limit: int = typer.Option(20, "--limit", help="Maximum rows."),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """Query frames by object, zone or time."""
     cfg = _cfg(config)
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         anchor = date_type.fromisoformat(on_date) if on_date else None
         try:
@@ -284,6 +294,7 @@ def search(
     on_date: str | None = typer.Option(
         None, "--date", help="Anchor time-only --from/--to to this YYYY-MM-DD."
     ),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """Full-text search, optionally semantic or hybrid."""
@@ -292,7 +303,7 @@ def search(
         raise typer.Exit(2)
 
     cfg = _cfg(config)
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         if semantic or hybrid_mode:
             anchor = date_type.fromisoformat(on_date) if on_date else None
@@ -347,11 +358,12 @@ def visits(
         None, "--subject", help="Label or signature, e.g. 'blue f150'."
     ),
     count: bool = typer.Option(False, "--count", help="Print only the number of visits."),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """List logged visits (presence records, not alerts)."""
     cfg = _cfg(config)
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         if count:
             if subject is None:
@@ -386,6 +398,9 @@ def demo(
         None, "--pause", help="Seconds between steps (default: config demo.pause_seconds)."
     ),
     reset: bool = typer.Option(False, "--reset", help="Delete the database and start over."),
+    template: bool = typer.Option(
+        False, "--template", help="Video scenario: use template captions (no model)."
+    ),
     config: Path | None = ConfigOption,
 ) -> None:
     """Run a scripted, deterministic demo."""
@@ -398,10 +413,14 @@ def demo(
         demo_module.run_pipeline(cfg, console, pause_seconds=seconds)
     elif scenario == "search-agent":
         demo_module.run_search_agent_demo(cfg, console, fast=fast)
+    elif scenario == "video":
+        demo_module.run_video_demo(
+            cfg, console, fast=fast, pause_seconds=pause, template=template
+        )
     else:
         console.print(
             f"[red]unknown scenario {scenario!r}[/red] "
-            "(available: pipeline, search-agent)"
+            "(available: pipeline, search-agent, video)"
         )
         raise typer.Exit(2)
 
@@ -417,6 +436,7 @@ def agent(
     show_tools: bool = typer.Option(
         False, "--show-tools", help="Print the six tool names and descriptions."
     ),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """Ask the analyst agent a question, answered only from tool results."""
@@ -428,7 +448,7 @@ def agent(
         )
         raise typer.Exit(2)
 
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         embedder = build_embedder(cfg)
         backend = detect_vector_backend(conn, cfg.vector.backend)
@@ -466,6 +486,7 @@ def summary(
     write: bool = typer.Option(
         False, "--write", help="Persist the summaries in the summaries table."
     ),
+    db: Path | None = DbOption,
     config: Path | None = ConfigOption,
 ) -> None:
     """Print interval, rolling and final patrol summaries."""
@@ -475,7 +496,7 @@ def summary(
         raise typer.Exit(2)
 
     cfg = _cfg(config)
-    conn = _open_db(cfg)
+    conn = _open_db(cfg, db)
     try:
         rows = build_summaries(conn, cfg)
         if level != "all":
@@ -503,9 +524,131 @@ def summary(
 
 
 @app.command("process-video")
-def process_video() -> None:
-    """Ingest a real video clip (not implemented yet)."""
-    _not_yet("process-video")
+def process_video(
+    video: Annotated[
+        Path | None,
+        typer.Option("--video", help="Clip to process (default: vision.video)."),
+    ] = None,
+    no_annotate: bool = typer.Option(
+        False, "--no-annotate", help="Do not write the annotated video."
+    ),
+    no_ingest: bool = typer.Option(
+        False, "--no-ingest", help="Do not write the frames to the video database."
+    ),
+    template: bool = typer.Option(
+        False, "--template", help="Use the deterministic template captions (no model)."
+    ),
+    config: Path | None = ConfigOption,
+) -> None:
+    """Process a real video clip into the video database."""
+    if importlib.util.find_spec("cv2") is None:
+        console.print(
+            "[red]the vision extras are not installed[/red]: "
+            "pip install -r requirements-vision.txt"
+        )
+        raise typer.Exit(2)
+
+    cfg = _cfg(config)
+    source = video if video is not None else cfg.vision.video
+    if not source.is_file():
+        console.print(f"[red]video not found:[/red] {source}")
+        raise typer.Exit(2)
+
+    console.print(f"[bold]clip:[/bold] {source}")
+    console.print(f"[bold]database:[/bold] {cfg.paths.video_db}")
+    console.print(
+        f"[dim]torch threads: {cfg.vision.captioner.torch_threads or 'torch default'}"
+        f" | caption backend: {cfg.vision.captioner.backend}[/dim]"
+    )
+
+    try:
+        from .vision.pipeline import process_video as run_video
+    except ImportError as exc:
+        console.print(f"[red]the vision extras are not installed:[/red] {exc}")
+        raise typer.Exit(2) from exc
+
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+        transient=True,
+    )
+
+    with progress:
+        progress_task = progress.add_task("processing", total=None)
+
+        def on_frame(index: int, _detections, _caption) -> None:
+            progress.update(progress_task, advance=1, description=f"frame {index}")
+
+        try:
+            run = run_video(
+                cfg,
+                source,
+                ingest=not no_ingest,
+                annotate=not no_annotate,
+                template=template,
+                on_frame=on_frame,
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            console.print(f"[red]pipeline failed:[/red] {exc}")
+            raise typer.Exit(2) from exc
+
+    stats = run.pipeline.stats
+    plan = run.pipeline.caption_plan
+    if plan is not None:
+        console.print(
+            f"[dim]caption plan: {plan.planned} call(s), "
+            f"~{plan.estimated_s:.0f}s estimated, "
+            f"over budget: {plan.over_budget}[/dim]"
+        )
+
+    table = _table("gating", "value")
+    table.add_row("frames read", str(stats.frames_read))
+    table.add_row("frames tracked", str(stats.frames_tracked))
+    table.add_row("motion frames", str(stats.frames_motion))
+    table.add_row("skipped by difference gate", str(stats.frames_no_motion))
+    table.add_row("sent to the VLM", str(stats.frames_vlm))
+    table.add_row("template captions", str(stats.frames_template))
+    table.add_row("caption cache hits", str(stats.frames_cached))
+    table.add_row("frames saved", str(stats.frames_saved))
+    table.add_row("detections", str(stats.detections))
+    table.add_row("torch threads", str(stats.torch_threads))
+    table.add_row("elapsed", f"{stats.elapsed_s:.1f}s")
+    console.print(table)
+
+    caption_stats = run.pipeline.caption_stats
+    if caption_stats is not None and caption_stats.latencies:
+        console.print(
+            f"[dim]caption latency in this pipeline: "
+            f"mean {caption_stats.mean_latency():.1f}s, "
+            f"p95 {caption_stats.p95_latency():.1f}s "
+            f"(compare with docs/MODEL_COMPARISON.md)[/dim]"
+        )
+
+    if run.pipeline.annotated_video is not None:
+        console.print(
+            f"[bold]annotated video:[/bold] {run.pipeline.annotated_video} "
+            f"({stats.annotated_frames} frame(s))"
+        )
+    elif not no_annotate:
+        console.print("[yellow]no annotated video was written[/yellow]")
+
+    if run.ingest_report is not None:
+        report = run.ingest_report
+        ingest_table = _table("counter", "value")
+        ingest_table.add_row("frames inserted", str(report.frames_inserted))
+        ingest_table.add_row("detections inserted", str(report.detections_inserted))
+        ingest_table.add_row("visits recorded", str(report.visits_recorded))
+        ingest_table.add_row("alerts", str(len(report.alerts)))
+        ingest_table.add_row("vectors indexed", str(run.vectors_indexed))
+        console.print(ingest_table)
+        if run.embedder_description:
+            console.print(f"[dim]{run.embedder_description}[/dim]")
+        if run.vector_error:
+            console.print(f"[dim]vector indexing skipped: {run.vector_error}[/dim]")
+        demo_module.warn_if_rules_unimplemented(report, console)
 
 
 @app.command()

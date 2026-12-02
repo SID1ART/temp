@@ -49,6 +49,7 @@ def cli_config(config_path: Path, tmp_path: Path) -> Path:
     raw["paths"] = {
         "data_dir": str(data_dir),
         "db": str(data_dir / "drone.db"),
+        "video_db": str(data_dir / "video.db"),
         "log": str(data_dir / "events.log"),
         "output": str(data_dir / "output"),
     }
@@ -57,6 +58,30 @@ def cli_config(config_path: Path, tmp_path: Path) -> Path:
     target = tmp_path / "config.yaml"
     target.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     return target
+
+
+@pytest.fixture
+def video_cfg(cli_config: Path) -> AppConfig:
+    """The CLI config with a fast tracking rate and known output paths.
+
+    Used by the vision tests, which need a config whose generated files stay
+    inside ``tmp_path``.
+    """
+    cfg = load_config(cli_config)
+    vision = cfg.vision.model_copy(
+        update={
+            "tracking_fps": 10.0,
+            "baseline_every_s": 1.0,
+            "output": cfg.vision.output.model_copy(
+                update={
+                    "annotated_video": cfg.paths.output / "annotated.mp4",
+                    "frames_dir": cfg.paths.output / "frames",
+                    "save_frames": True,
+                }
+            ),
+        }
+    )
+    return cfg.model_copy(update={"vision": vision})
 
 
 @pytest.fixture

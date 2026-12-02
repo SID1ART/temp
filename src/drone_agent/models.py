@@ -160,6 +160,9 @@ class FrameRecord(BaseModel):
     caption: str = Field(min_length=1)
     source: SourceKind = "sim"
     vlm_model: str | None = None
+    #: Path to the saved image, relative to ``paths.data_dir``. Only frames
+    #: that received a real caption have one; a simulated frame has none.
+    image_path: str | None = None
     detections: list[Detection] = Field(default_factory=list)
 
     @field_validator("zone")

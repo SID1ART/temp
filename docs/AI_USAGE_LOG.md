@@ -1044,3 +1044,127 @@ stays inside the budget. A test asserts the shipped configuration satisfies
 ### What I changed, decided and why
 
 <!-- Author-owned. Left intentionally blank. -->
+
+---
+
+## Phase 3d — the video pipeline
+
+### Generated
+
+**Goal of the phase:** turn a clip into the same rows a simulated patrol
+produces — telemetry, frames, detections, visits, alerts, summaries, search
+hits and an annotated video — without touching the rule engine. The clip
+goes through the existing sampler, detector and captioner, gets synthetic
+telemetry, and is written to its own database.
+
+**Files created**
+
+- `src/drone_agent/vision/telemetry.py` — `SyntheticTelemetry`, `TelemetryPoint`.
+- `src/drone_agent/vision/annotate.py` — `AnnotatedWriter`.
+- `src/drone_agent/vision/pipeline.py` — `run_video_pipeline`, `process_video`,
+  `PipelineStats`, `PipelineResult`, `VideoRunResult`.
+- `config.video.yaml` — the demo variant (extends `config.yaml`).
+- `tests/test_vision_telemetry.py` — 11 offline tests.
+- `tests/test_vision_pipeline.py` — 16 offline tests with a fake detector and a
+  fake captioner.
+- `tests/test_vision_annotate.py` — 6 offline tests, including a playback
+  check that reads the written video back with OpenCV.
+
+**Files changed**
+
+- `src/drone_agent/config.py` — `PathsConfig.video_db`; `CaptionerConfig.torch_threads`;
+  `VisionTelemetryConfig.fallback_zone` and `position_jitter_m`; `extends:`
+  support with a deep merge and a cycle guard.
+- `src/drone_agent/models.py` — `FrameRecord.image_path`.
+- `src/drone_agent/db.py` — `insert_frames` writes `frames.image_path`. The
+  column already existed in the schema; the simulation path writes `NULL`,
+  so its behaviour is unchanged.
+- `src/drone_agent/vision/captioner.py` — `configure_torch_threads`, applied
+  by every HuggingFace backend before the weights are loaded.
+- `src/drone_agent/vision/__init__.py` — lazy exports for the new names.
+- `src/drone_agent/cli.py` — `--db` on `alerts`, `query`, `search`, `visits`,
+  `summary` and `agent`; the `process-video` command; `demo --scenario video`.
+- `src/drone_agent/demo.py` — `run_video_demo`, `reset_video_outputs`,
+  `load_comparison`.
+- `scripts/compare_captioners.py` — the torch thread count is set from the
+  config in the worker; the report records it; a JSON sidecar
+  (`docs/MODEL_COMPARISON.json`) is written for the terminal table.
+- `config.yaml` — `paths.video_db`, `captioner.torch_threads: 12`,
+  `telemetry.fallback_zone`, `telemetry.position_jitter_m`,
+  `output.frames_dir`, `output.save_frames`.
+- `tests/conftest.py` — the `video_cfg` fixture, shared by the vision tests.
+- `tests/test_config.py`, `tests/test_cli_smoke.py` — new assertions.
+- `README.md`, `docs/DEMO_SCRIPT.md`, `docs/VIDEO_CHECKLIST.md`,
+  `docs/RESEARCH_NOTES.md` — the reviewer-facing documentation.
+
+**Untouched, as instructed:** `src/drone_agent/rules.py` and
+`tests/test_rules.py` (no commits after Phase 0), and all ten `TODO(user)`
+stubs.
+
+**Commands run**
+
+```text
+.venv/Scripts/python -m pytest tests/test_vision_telemetry.py -q
+.venv/Scripts/python -m pytest tests/test_vision_pipeline.py -q
+.venv/Scripts/python -m pytest tests/test_vision_annotate.py -q
+.venv/Scripts/python -m pytest -m "not rules_core" -q
+.venv/Scripts/python -m pytest -m rules_core -q
+.venv/Scripts/python -m ruff check src tests scripts
+.venv/Scripts/python -m drone_agent process-video --video data/clip.mp4 --template
+.venv/Scripts/python -m drone_agent process-video --video data/clip.mp4
+.venv/Scripts/python -m drone_agent query  --db data/video.db --limit 5
+.venv/Scripts/python -m drone_agent summary --db data/video.db
+.venv/Scripts/python scripts/compare_captioners.py --video data/clip.mp4 --frames 4
+```
+
+**How the pipeline works**
+
+- `run_video_pipeline()` walks the sampler once: detect, resolve the frame's
+  zone, caption, attach the synthetic telemetry, build a `FrameRecord`, write
+  the annotated frame. Everything it needs is injectable, so the tests pass a
+  fake detector and a fake captioner and never load a model.
+- The frame's zone is resolved in this order: the zone of the first detected
+  object, then the zone whose polygon contains the frame centre, then
+  `vision.telemetry.fallback_zone`. A clip has no GPS, so the last case is a
+  deliberate "not in a named zone".
+- The clip's telemetry is synthesised: a UTC clock that starts at
+  `vision.telemetry.start` and advances with the source timestamp, a linearly
+  falling battery, and a **fixed** position (`position_jitter_m: 0`).
+- Only a frame that received a real caption gets a JPEG on disk and an
+  `image_path`; the path is relative to `paths.data_dir`. A template caption
+  is deterministic and needs no picture.
+- `process_video()` writes the frames to `paths.video_db` through the ordinary
+  `ingest_frames()` path, so the clip is evaluated by the same rules, indexed
+  by the same search and answered by the same agent as a simulated patrol.
+- The database is separate on purpose: `frames.frame_id` is the primary key
+  and the simulator already uses 0...293, so a clip in the same table would be
+  dropped by the duplicate-frame guard. Every read command takes `--db`.
+
+**Findings while doing this**
+
+1. **Ultralytics steals the caption thread budget.**
+   `ultralytics.utils.torch_utils.select_device()` calls
+   `torch.set_num_threads(cpu_threads(NUM_THREADS))` on CPU, and `NUM_THREADS`
+   defaults to `min(8, cpu_count() - 1)` - 8 on this 16-core machine. The
+   first measurement was `mean 27.3s, p95 32.9s` in the pipeline against
+   `mean 22.72s` in the comparison script, and the gap was the thread count,
+   not the model.
+2. **The obvious fix is a trap.** Re-applying `torch.set_num_threads(12)`
+   after every detection made a caption take **half an hour** instead of 23
+   seconds; the process sat at 12 % CPU with no network traffic.
+   `torch.set_num_threads` is documented as unsafe once parallel work has
+   started. The fix is to configure the budget once, before any parallel
+   work, and to align Ultralytics' own `NUM_THREADS` constant with the
+   configured value (`configure_ultralytics_threads`), so the detector asks
+   for the number the config wants and nothing changes mid-run.
+3. **The two latencies are not measured under the same conditions.**
+   `compare_captioners.py` runs one model per subprocess, so only the caption
+   model is resident. The pipeline holds the detector and the captioner in one
+   process: 4.0 GB private, and on this 8 GB box the working set is trimmed
+   to 263 MB while 3.7 GB of the pagefile is in use, so every caption pages
+   the weights back in. The in-pipeline number is therefore larger than the
+   isolated one on this machine, and the reason is memory, not the model.
+
+### What I changed, decided and why
+
+<!-- Author-owned. Left intentionally blank. -->

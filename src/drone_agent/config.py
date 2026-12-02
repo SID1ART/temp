@@ -505,6 +505,11 @@ class CaptionerConfig(_Base):
     vehicle_labels: list[str] = Field(
         default_factory=lambda: ["car", "motorcycle", "bus", "truck"]
     )
+    #: Intra-op thread count for torch. ``0`` leaves torch's own default
+    #: alone. A concrete number makes the caption latency reproducible and
+    #: comparable with ``scripts/compare_captioners.py``, which reads the
+    #: same setting.
+    torch_threads: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _events_valid(self) -> CaptionerConfig:
@@ -564,6 +569,13 @@ class VisionTelemetryConfig(_Base):
     battery_start_pct: float = Field(default=100.0, ge=0, le=100)
     battery_end_pct: float = Field(default=16.0, ge=0, le=100)
     seed: int = 7
+    #: Zone recorded on a frame when no object is in a zone and no zone
+    #: contains the frame centre. A clip has no drone position, so the frame
+    #: needs a label that is clearly "not in a named zone".
+    fallback_zone: str = "transit"
+    #: Half-width of the deterministic position jitter in metres. ``0`` keeps
+    #: the position fixed, which is the honest default: a clip carries no GPS.
+    position_jitter_m: float = Field(default=0.0, ge=0)
 
     @model_validator(mode="after")
     def _battery_declines(self) -> VisionTelemetryConfig:
@@ -571,6 +583,8 @@ class VisionTelemetryConfig(_Base):
             raise ValueError(
                 "vision.telemetry.battery_end_pct must be below battery_start_pct"
             )
+        if not self.fallback_zone.strip():
+            raise ValueError("vision.telemetry.fallback_zone must not be blank")
         return self
 
 
@@ -645,6 +659,10 @@ class VisionConfig(_Base):
 class PathsConfig(_Base):
     data_dir: Path = Path("data")
     db: Path = Path("data/drone.db")
+    #: Video runs use their own database. A clip and a simulated patrol are
+    #: different sources with different frame ids, and mixing them would make
+    #: the duplicate-frame guard silently drop one of them.
+    video_db: Path = Path("data/video.db")
     log: Path = Path("data/events.log")
     output: Path = Path("data/output")
 
@@ -802,7 +820,7 @@ def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
 
     paths = cfg.paths.model_copy(
         update={name: resolve(getattr(cfg.paths, name)) for name in
-                ("data_dir", "db", "log", "output")}
+                ("data_dir", "db", "video_db", "log", "output")}
     )
     vision_output = cfg.vision.output.model_copy(
         update={
@@ -823,6 +841,55 @@ def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
     return cfg.model_copy(update={"paths": paths, "vision": vision})
 
 
+def _merge_yaml(base: dict, override: dict) -> dict:
+    """Deep-merge ``override`` into ``base`` and return a new mapping.
+
+    Nested mappings are merged key by key; every other value is replaced
+    outright. Neither input is mutated.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = _merge_yaml(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _read_yaml_tree(path: Path, seen: frozenset[Path] = frozenset()) -> dict:
+    """Read a YAML config, following an optional ``extends`` chain.
+
+    ``extends`` names another config file, relative to the file that declares
+    it. The parent is read first and the child is merged over it, so a child
+    only has to state what it changes. A cycle is an error rather than an
+    infinite loop.
+    """
+    resolved = path.resolve()
+    if resolved in seen:
+        raise ConfigError(f"config extends cycle at {path}")
+    seen = seen | {resolved}
+
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must contain a mapping at the top level")
+
+    parent_ref = raw.pop("extends", None)
+    if parent_ref is None:
+        return raw
+    if not isinstance(parent_ref, str) or not parent_ref.strip():
+        raise ConfigError(f"{path}: 'extends' must be a non-empty path")
+    parent_path = (path.parent / parent_ref).resolve()
+    if not parent_path.is_file():
+        raise ConfigError(f"{path}: extended config not found: {parent_path}")
+    return _merge_yaml(_read_yaml_tree(parent_path, seen), raw)
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
     """Load, validate and return the application config.
 
@@ -831,6 +898,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     an editable install and a wheel install run from the project directory
     work. Relative paths inside the config resolve against that file's folder,
     so the app behaves the same regardless of the working directory.
+
+    A config may name another one with ``extends:``; the named file is read
+    first and this file is merged over it, so a variant only has to state
+    what it changes. Paths still resolve against the folder of the file that
+    was requested.
     """
     raw_path = path or os.environ.get("DRONE_AGENT_CONFIG")
     if raw_path:
@@ -846,12 +918,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     # variables take precedence over the file.
     dotenv = _read_dotenv(config_path.resolve().parent)
 
-    try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"{config_path} is not valid YAML: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{config_path} must contain a mapping at the top level")
+    raw = _read_yaml_tree(config_path)
 
     try:
         cfg = AppConfig.model_validate(raw)

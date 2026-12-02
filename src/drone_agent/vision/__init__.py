@@ -1,4 +1,4 @@
-"""Vision pipeline for the real-video upgrade (Phase 3).
+"""Vision pipeline for the real-video upgrade.
 
 Submodules are imported on demand, so the core install — which has no OpenCV —
 can import :mod:`drone_agent` and every non-vision test without the vision
@@ -6,9 +6,11 @@ extras. Import the submodule you need directly::
 
     from drone_agent.vision.sampler import FrameSampler
 
-Phase 3a ships ``sampler`` and ``attributes``; Phase 3b adds ``detector``;
-Phase 3c adds ``captioner``. ``pipeline`` and ``annotate`` arrive in Phase 3d,
-and the CLI surface in 3e.
+The package holds ``sampler`` and ``attributes`` (frame handling), ``detector``
+(YOLO + ByteTrack + zones), ``captioner`` (VLM captions with a template
+fallback and a cache), ``telemetry`` (synthetic clip telemetry), ``annotate``
+(the annotated output video) and ``pipeline`` (the orchestrator that glues
+them together).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import importlib
 from typing import Any
 
 __all__ = [
+    "AnnotatedWriter",
     "Caption",
     "CaptionBackend",
     "CaptionCache",
@@ -28,19 +31,27 @@ __all__ = [
     "Florence2Captioner",
     "FrameDetections",
     "FrameSampler",
+    "PipelineResult",
+    "PipelineStats",
     "SampledFrame",
     "SamplerStats",
     "SmolVLMCaptioner",
+    "SyntheticTelemetry",
+    "TelemetryPoint",
     "TrackedObject",
     "VisionEvent",
     "caption_attributes",
+    "configure_torch_threads",
+    "configure_ultralytics_threads",
     "dominant_color",
     "parse_make_and_type",
+    "run_video_pipeline",
     "template_caption",
 ]
 
 #: Public name -> submodule that defines it.
 _LAZY: dict[str, str] = {
+    "AnnotatedWriter": "annotate",
     "Caption": "captioner",
     "CaptionBackend": "captioner",
     "CaptionCache": "captioner",
@@ -52,14 +63,21 @@ _LAZY: dict[str, str] = {
     "Florence2Captioner": "captioner",
     "FrameDetections": "detector",
     "FrameSampler": "sampler",
+    "PipelineResult": "pipeline",
+    "PipelineStats": "pipeline",
     "SampledFrame": "sampler",
     "SamplerStats": "sampler",
     "SmolVLMCaptioner": "captioner",
+    "SyntheticTelemetry": "telemetry",
+    "TelemetryPoint": "telemetry",
     "TrackedObject": "detector",
     "VisionEvent": "detector",
     "caption_attributes": "captioner",
+    "configure_torch_threads": "captioner",
+    "configure_ultralytics_threads": "detector",
     "dominant_color": "attributes",
     "parse_make_and_type": "attributes",
+    "run_video_pipeline": "pipeline",
     "template_caption": "captioner",
 }
 

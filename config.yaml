@@ -163,6 +163,7 @@ vision:
     max_caption_minutes: 20       # warn when the upfront estimate exceeds this
     cache_dir: data/cache         # persistent caption cache (gitignored)
     vehicle_labels: [car, motorcycle, bus, truck]  # may receive make/type from a caption
+    torch_threads: 12              # torch intra-op threads; 0 = torch's own default
 
   attributes:                     # Phase 3a
     min_saturation: 60            # HSV saturation (0-255) at/above which a pixel is chromatic
@@ -178,14 +179,17 @@ vision:
     battery_start_pct: 100.0
     battery_end_pct: 16.0
     seed: 7
+    fallback_zone: transit        # zone label when nothing is in a named zone
+    position_jitter_m: 0.0        # a clip carries no GPS, so the position is fixed
 
   output:                         # Phase 3d
     annotated_video: data/output/clip_annotated.mp4
     frames_dir: data/output/frames
-    save_frames: true
+    save_frames: true             # save the frames that received a real caption
 
 paths:
   data_dir: data
-  db: data/drone.db
+  db: data/drone.db               # simulated patrol
+  video_db: data/video.db         # real clips; never mixed with the patrol db
   log: data/events.log
   output: data/output

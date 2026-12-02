@@ -77,12 +77,18 @@ pip install -r requirements-lock.txt
 pip install -e .[dev,search,agent]
 ```
 
-On Linux and macOS the PyPI torch wheel bundles CUDA. If you want the small
-CPU build instead:
+There are **no local version tags** in the lock file - no `+cpu`, no `+cu` -
+so it resolves the same way everywhere. On Linux and macOS the PyPI torch
+wheel bundles CUDA, which is a much larger download than the CPU build.
+Install the CPU build first if you do not want it:
 
 ```bash
 pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-lock.txt
 ```
+
+pip sees the requirement is already satisfied and leaves it alone. On
+Windows the PyPI wheel is already the CPU build.
 
 ### Real-video extras (optional)
 
@@ -145,8 +151,15 @@ The repository ships no footage: a drone video is private data, and the
 `.gitignore` keeps `data/clips/` out of version control anyway.
 
 **Option 1 - a public sample.** This is the clip used during development
-(62 frames of street footage at 640x360, 30 fps). It is a wiring check, not
-drone footage:
+(62 frames of street footage at 640x360, 30 fps). It is a **wiring check
+only**:
+
+- it is street footage, not drone footage;
+- **its licence is unverified** - it is hosted in the Ultralytics assets
+  repository without a licence file that names terms, so do not assume you
+  may redistribute it;
+- **it must not appear in the final recordings.** Use your own clip for
+  anything you publish.
 
 ```powershell
 New-Item -ItemType Directory -Force data/clips | Out-Null
@@ -171,6 +184,23 @@ vision:
 The zone polygons are normalised image coordinates (`0..1`), so they need to be
 re-drawn for a new camera angle. `python scripts/draw_zones.py --time 1.0`
 saves a frame with the current polygons drawn so you can check them.
+
+### The demo config
+
+`config.video.yaml` is a **demo setting**, not a production threshold. It
+extends `config.yaml` and only changes the loitering dwell (45 s -> 3 s) and
+the matching simulator interval, so a short clip can actually show the rule
+firing once `rules.py` is implemented:
+
+```powershell
+python -m drone_agent process-video --config config.video.yaml
+python -m drone_agent demo --scenario video --config config.video.yaml
+```
+
+Everything else - thresholds, zones, paths, model settings - is inherited
+from `config.yaml`, so there is still exactly one place to audit. Any config
+file may name another with `extends:`, and the named file is read first and
+the child merged over it.
 
 ---
 
@@ -246,7 +276,84 @@ python scripts/caption_smoke.py   --model HuggingFaceTB/SmolVLM2-500M-Video-Inst
 `vision.diff_threshold` from the distribution. `compare_captioners.py`
 compares two VLM backends on the same frames and writes
 `docs/MODEL_COMPARISON.md` with empty `correct?` / `notes` columns for manual
-labelling.
+labelling, plus a `docs/MODEL_COMPARISON.json` sidecar that the video demo
+prints as a table.
+
+### 5. Process a clip
+
+```powershell
+python -m drone_agent process-video --video data/clip.mp4
+```
+
+This is the full pipeline: sample at 10 fps -> YOLO + ByteTrack -> zone and
+dwell events -> VLM captions on events only -> synthetic telemetry -> the
+video database -> an annotated video. It prints the gating stats (frames
+read, frames tracked, frames skipped by the difference gate, frames sent to
+the VLM) and the measured caption latency.
+
+Useful flags:
+
+| Flag | Effect |
+|---|---|
+| `--config config.video.yaml` | Use the demo config (shorter loitering dwell) |
+| `--template` | Use the deterministic template captions - no model, no download, seconds instead of minutes |
+| `--no-annotate` | Skip the annotated video |
+| `--no-ingest` | Do not write to the video database |
+
+The first run with a real model takes minutes (about 23 s per caption on
+CPU). The captions are cached on disk by video hash, model, revision, prompt
+and frame index, so **every re-run is free**.
+
+**Memory, not just time.** SmolVLM2-500M in fp32 is about 2 GB of weights,
+and the pipeline holds the detector and the captioner in one process: roughly
+4 GB private. On a 16 GB machine that is comfortable; on an 8 GB machine
+Windows starts paging the weights in and out, and the measured caption
+latency grows from ~23 s to a minute or more. The model comparison is
+measured with one model per subprocess, so it needs less memory than the
+full pipeline. If the numbers disagree, check the free memory first.
+
+**A clip goes into `data/video.db`, never into the simulated patrol
+database.** The two sources have different frame ids, and mixing them would
+make the duplicate-frame guard silently drop one of them. Every read command
+takes `--db`, so you can query a clip with the same tools:
+
+```powershell
+python -m drone_agent query  --db data/video.db --object "person"
+python -m drone_agent search --db data/video.db "person near the gate"
+python -m drone_agent alerts --db data/video.db --explain
+python -m drone_agent summary --db data/video.db
+```
+
+### 6. Record the video scenario
+
+```powershell
+python -m drone_agent demo --scenario video --fast
+```
+
+Six steps: reset the video database, print the caption plan, process the
+clip, print the gating stats, search the clip, and print the model comparison
+table. Add `--template` for a fast rehearsal that needs no model.
+
+### Annotated video and H.264
+
+The annotated video is written to `data/output/clip_annotated.mp4` with the
+zone polygons, bounding boxes, track ids, dwell timers and the real caption
+text. OpenCV's `mp4v` codec is tried first, then `avc1` (H.264), then
+`MJPG`/`FFV1` in an `.avi` container; the writer keeps the first codec that
+opens and reports the file it actually wrote. The suite reads the file back
+with OpenCV and checks that every frame decodes, so it is a playable file and
+not just a file that exists.
+
+If you need a browser-playable H.264 file, convert it with ffmpeg:
+
+```bash
+ffmpeg -i data/output/clip_annotated.mp4 \
+  -c:v libx264 -pix_fmt yuv420p -movflags +faststart \
+  data/output/clip_annotated_h264.mp4
+```
+
+`-pix_fmt yuv420p` is the part people forget: without it many players refuse
+the file.
 
 ---
 
@@ -254,12 +361,48 @@ labelling.
 
 **One config file, no hidden thresholds.** Every tunable is in `config.yaml`
 and validated by pydantic at load time, so an impossible combination fails
-immediately instead of producing odd behaviour at 3 a.m.
+immediately instead of producing odd behaviour at 3 a.m. A variant config
+names its parent with `extends:` and is merged over it, so a demo setting
+never becomes a second source of truth.
 
 **UTC everywhere, always.** Frames carry a UTC timestamp computed from the
 source frame index (`index / source_fps`), never the wall clock. A time-only
 `--from 00:00` on a patrol that starts at 23:50 rolls forward to the next
 calendar day rather than backwards into the previous evening.
+
+**A clip and a simulation live in different databases.** `paths.db` holds the
+simulated patrol, `paths.video_db` holds clips. They have different frame
+ids, and one table cannot hold both without the duplicate-frame guard
+silently dropping rows. Every read command takes `--db`, so the same tools
+work on either.
+
+**The difference gate selects captions, not frames.** ByteTrack needs a
+continuous stream to keep a track id alive for a stationary person, so the
+sampler delivers every frame at `tracking_fps` and the frame-difference score
+sets a *motion flag* instead of dropping frames. The flag then decides which
+frames are worth a caption. The gating stats report both numbers, so the
+difference is visible rather than implied.
+
+**Clip telemetry is synthesised, and says so.** A video file carries no GPS,
+no altitude and no battery reading. The pipeline synthesises them
+deterministically - a UTC clock from the source timestamp, a linearly falling
+battery, and a *fixed* position (`position_jitter_m: 0`), because inventing
+movement a clip cannot support would be inventing evidence.
+
+**The caption latency is only meaningful with a pinned thread count.** torch
+defaults to a thread count derived from the machine, so the same model is
+faster on a bigger box. `vision.captioner.torch_threads` pins it, the value
+is printed on every run, and `scripts/compare_captioners.py` reads the same
+setting - which is what makes the two numbers comparable.
+
+Pinning it is not enough on its own: Ultralytics resets torch's thread
+count to 8 on CPU (`select_device()` calls
+`torch.set_num_threads(cpu_threads(NUM_THREADS))`), so the detector would
+silently shrink the budget the config asked for. The pipeline therefore
+aligns Ultralytics' own `NUM_THREADS` constant with the configured value
+*before* any parallel work starts - `torch.set_num_threads` is not safe to
+call once threads are running, and calling it between the detection and
+the caption made a caption take half an hour instead of 23 seconds.
 
 **Deterministic by default.** The simulator is seeded, the demo is scripted
 and the VLM decodes greedily (`do_sample=False`). Re-running the same inputs
@@ -302,7 +445,9 @@ latency excludes the warm-up call.
 **Honesty over polish.** When the detection rules are not implemented, the
 CLI prints a panel saying exactly which rules were skipped. When the frame
 difference threshold was calibrated on the demo clip, the config says
-`PROVISIONAL`.
+`PROVISIONAL`. When the public sample clip is used, the documentation says
+its licence is unverified and that it must not appear in the final
+recordings.
 
 ---
 
@@ -329,6 +474,7 @@ python -m ruff check src tests scripts
 
 ```text
 config.yaml              every tunable
+config.video.yaml        demo variant (extends config.yaml)
 requirements.txt         .[dev,search,agent]
 requirements-lock.txt    exact tested versions
 requirements-vision.txt  optional OpenCV / Ultralytics / transformers
@@ -342,7 +488,8 @@ src/drone_agent/         the package
   embeddings.py          MiniLM and hashing embedders
   summarizer.py          interval, rolling and final summaries
   agent/                 the six read-only tools and the LLM agent
-  vision/                sampler, detector, attributes, captioner
+  vision/                sampler, detector, attributes, captioner,
+                         telemetry, annotate, pipeline
 scripts/                 manual tools (not collected by pytest)
 docs/                    brief, research notes, usage log, comparisons
 tests/                   the offline suite
@@ -363,5 +510,6 @@ it depends on do:
 | [microsoft/Florence-2-base](https://huggingface.co/microsoft/Florence-2-base) | MIT | Configured for reference only: its remote code does not run on transformers 5.x. |
 | [sentence-transformers](https://github.com/UKPLab/sentence-transformers) / `all-MiniLM-L6-v2` | Apache-2.0 | |
 | LangChain / LangGraph | MIT | Optional extra. |
+| The public sample clip (`solutions_ci_demo.mp4`) | **unverified** | Hosted in the Ultralytics assets repository without a licence file that names terms. Used as a wiring check only, never in the final recordings, and not redistributed here. |
 
 Model weights are downloaded at first use and are not part of this repository.

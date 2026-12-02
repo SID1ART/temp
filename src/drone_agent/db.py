@@ -256,9 +256,13 @@ def insert_frames(
                 ],
             )
             conn.executemany(
-                "INSERT INTO frames(frame_id, caption, source, vlm_model) VALUES (?, ?, ?, ?)",
+                "INSERT INTO frames(frame_id, caption, source, vlm_model, image_path) "
+                "VALUES (?, ?, ?, ?, ?)",
                 [
-                    (frame.frame_id, frame.caption, frame.source, frame.vlm_model)
+                    (
+                        frame.frame_id, frame.caption, frame.source, frame.vlm_model,
+                        frame.image_path,
+                    )
                     for frame in chunk
                 ],
             )
