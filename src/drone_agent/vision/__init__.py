@@ -6,9 +6,9 @@ extras. Import the submodule you need directly::
 
     from drone_agent.vision.sampler import FrameSampler
 
-Phase 3a ships ``sampler`` and ``attributes``; Phase 3b adds ``detector``.
-``captioner``, ``pipeline``, ``annotate`` and ``compare`` arrive in later Phase 3
-groups.
+Phase 3a ships ``sampler`` and ``attributes``; Phase 3b adds ``detector``;
+Phase 3c adds ``captioner``. ``pipeline`` and ``annotate`` arrive in Phase 3d,
+and the CLI surface in 3e.
 """
 
 from __future__ import annotations
@@ -17,30 +17,50 @@ import importlib
 from typing import Any
 
 __all__ = [
+    "Caption",
+    "CaptionBackend",
+    "CaptionCache",
+    "CaptionPlan",
+    "Captioner",
+    "CaptionerStats",
     "Detector",
     "DetectorStats",
+    "Florence2Captioner",
     "FrameDetections",
     "FrameSampler",
     "SampledFrame",
     "SamplerStats",
+    "SmolVLMCaptioner",
     "TrackedObject",
     "VisionEvent",
+    "caption_attributes",
     "dominant_color",
     "parse_make_and_type",
+    "template_caption",
 ]
 
 #: Public name -> submodule that defines it.
 _LAZY: dict[str, str] = {
+    "Caption": "captioner",
+    "CaptionBackend": "captioner",
+    "CaptionCache": "captioner",
+    "CaptionPlan": "captioner",
+    "Captioner": "captioner",
+    "CaptionerStats": "captioner",
     "Detector": "detector",
     "DetectorStats": "detector",
+    "Florence2Captioner": "captioner",
     "FrameDetections": "detector",
     "FrameSampler": "sampler",
     "SampledFrame": "sampler",
     "SamplerStats": "sampler",
+    "SmolVLMCaptioner": "captioner",
     "TrackedObject": "detector",
     "VisionEvent": "detector",
+    "caption_attributes": "captioner",
     "dominant_color": "attributes",
     "parse_make_and_type": "attributes",
+    "template_caption": "captioner",
 }
 
 

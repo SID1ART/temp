@@ -26,6 +26,8 @@ data/*.json
 data/events.log
 data/output/
 data/models/
+data/cache/
+data/clips/
 data/*.mp4
 data/*.jpg
 *.pt

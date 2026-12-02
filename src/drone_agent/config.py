@@ -409,7 +409,9 @@ ZoneAnchor = Literal[
     "center_right",
 ]
 
-CaptionEvent = Literal["new_track", "zone_entry", "dwell_threshold", "baseline"]
+CaptionEvent = Literal[
+    "new_track", "zone_entry", "dwell_threshold", "motion", "baseline"
+]
 
 
 class DetectorConfig(_Base):
@@ -445,10 +447,25 @@ class DetectorConfig(_Base):
 
 
 class CaptionerConfig(_Base):
-    """VLM settings; consumed by ``vision/captioner.py``."""
+    """VLM settings; consumed by ``vision/captioner.py``.
 
+    Two models are configured because Phase 3c compares them: the pipeline
+    default (``model``) and the comparison model. Florence-2 is remote code, so
+    it is only allowed when ``allow_remote_code`` is explicitly enabled and a
+    commit revision is pinned; the default pipeline model is SmolVLM2.
+    """
+
+    backend: Literal["auto", "florence2", "smolvlm", "template"] = "auto"
     model: str = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+    model_revision: str | None = None
+    fallback_model: str | None = "HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
+    fallback_revision: str | None = None
     comparison_model: str = "microsoft/Florence-2-base"
+    comparison_revision: str | None = None
+    comparison_fallback_model: str | None = "HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
+    comparison_fallback_revision: str | None = None
+    florence_task: str = "<MORE_DETAILED_CAPTION>"
+    allow_remote_code: bool = False
     max_new_tokens: int = Field(default=64, ge=1)
     prompt: str = (
         "Describe the main object in this frame in one short sentence. "
@@ -458,7 +475,26 @@ class CaptionerConfig(_Base):
     dtype: str = "auto"
     dwell_threshold_s: float | None = Field(default=None, gt=0)
     events: list[CaptionEvent] = Field(
-        default_factory=lambda: ["new_track", "zone_entry", "dwell_threshold", "baseline"]
+        default_factory=lambda: [
+            "new_track",
+            "zone_entry",
+            "dwell_threshold",
+            "motion",
+            "baseline",
+        ]
+    )
+    #: Real VLM calls are capped; both buckets are part of this total. Ambient
+    #: triggers (motion/baseline) may use at most half, events get the rest.
+    max_captions: int = Field(default=60, ge=1)
+    #: Measured on the target machine and used only for the upfront estimate.
+    expected_latency_s: float = Field(default=2.0, gt=0)
+    max_caption_minutes: float = Field(default=20.0, gt=0)
+    #: Persistent caption cache; resolved relative to the config file.
+    cache_dir: Path = Path("data/cache")
+    #: Labels that may receive make/type parsed from a caption. A person
+    #: primary object never gets vehicle attributes.
+    vehicle_labels: list[str] = Field(
+        default_factory=lambda: ["car", "motorcycle", "bus", "truck"]
     )
 
     @model_validator(mode="after")
@@ -469,6 +505,19 @@ class CaptionerConfig(_Base):
             raise ValueError("vision.captioner.events must be a non-empty list")
         if len(set(self.events)) != len(self.events):
             raise ValueError("vision.captioner.events must be unique")
+        labels = [name.strip().lower() for name in self.vehicle_labels]
+        if not labels or any(not name for name in labels):
+            raise ValueError("vision.captioner.vehicle_labels must be non-empty")
+        if len(set(labels)) != len(labels):
+            raise ValueError("vision.captioner.vehicle_labels must be unique")
+        if self.allow_remote_code and not (
+            self.model_revision
+            or self.comparison_revision
+            or self.fallback_revision
+        ):
+            raise ValueError(
+                "vision.captioner.allow_remote_code requires a pinned revision"
+            )
         return self
 
 
@@ -679,8 +728,15 @@ def _resolve_paths(cfg: AppConfig, base_dir: Path) -> AppConfig:
             "frames_dir": resolve(cfg.vision.output.frames_dir),
         }
     )
+    captioner = cfg.vision.captioner.model_copy(
+        update={"cache_dir": resolve(cfg.vision.captioner.cache_dir)}
+    )
     vision = cfg.vision.model_copy(
-        update={"video": resolve(cfg.vision.video), "output": vision_output}
+        update={
+            "video": resolve(cfg.vision.video),
+            "output": vision_output,
+            "captioner": captioner,
+        }
     )
     return cfg.model_copy(update={"paths": paths, "vision": vision})
 

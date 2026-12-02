@@ -43,10 +43,12 @@ class SampledFrame:
     """One frame delivered to detection and tracking.
 
     ``index`` is the 0-based index in the source video and ``timestamp_s`` is
-    ``index / source_fps`` — never the wall clock. ``motion`` is ``True`` when
+    ``index / source_fps`` - never the wall clock. ``motion`` is ``True`` when
     the downscaled greyscale frame differs from the previous tracked frame by
-    at least ``diff_threshold``; the first frame has no predecessor, so it is
-    ``False``. ``is_baseline`` marks the first frame and one frame every
+    at least ``diff_threshold``; ``diff_score`` is that raw mean absolute
+    difference, kept so the threshold can be calibrated from a real clip. The
+    first frame has no predecessor, so both are ``0.0``/``False``.
+    ``is_baseline`` marks the first frame and one frame every
     ``baseline_every_s`` seconds.
     """
 
@@ -55,6 +57,7 @@ class SampledFrame:
     image: np.ndarray
     motion: bool
     is_baseline: bool
+    diff_score: float = 0.0
 
 
 @dataclass
@@ -177,6 +180,7 @@ class FrameSampler:
         """Build one tracked frame, setting the motion and baseline flags."""
         timestamp_s = index / self.source_fps
         gray = self._downscaled_gray(frame)
+        diff_score = 0.0
 
         if self._previous_gray is None:
             # Nothing to compare against: no motion, but the first baseline.
@@ -203,6 +207,7 @@ class FrameSampler:
             image=frame,
             motion=motion,
             is_baseline=is_baseline,
+            diff_score=diff_score,
         )
 
     def _downscaled_gray(self, frame: np.ndarray) -> np.ndarray:

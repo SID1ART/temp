@@ -113,7 +113,7 @@ vision:
   # clock. Detection/ByteTrack receives every tracked frame, ungated; motion and
   # baseline are flags used later to choose captioning candidates.
   tracking_fps: 10                # detection + ByteTrack frame rate, ungated
-  diff_threshold: 12              # mean abs grey difference (0-255) that marks a frame as motion
+  diff_threshold: 3.0            # PROVISIONAL from data/clip.mp4; re-run diff_report on the final clip
   diff_downscale: 0.25            # downscale before the difference; 1.0 = full resolution
   baseline_every_s: 30            # flag one frame every N seconds even when nothing moved
 
@@ -137,8 +137,17 @@ vision:
   zone_max_absent_frames: 30      # frames a track may miss before its zone stay resets; match ByteTrack track_buffer
 
   captioner:                      # Phase 3c
-    model: HuggingFaceTB/SmolVLM2-500M-Video-Instruct
+    backend: auto                 # auto | florence2 | smolvlm | template
+    model: HuggingFaceTB/SmolVLM2-500M-Video-Instruct   # pipeline default
+    model_revision: null          # pin the commit once the model is downloaded
+    fallback_model: HuggingFaceTB/SmolVLM2-256M-Video-Instruct
+    fallback_revision: null
     comparison_model: microsoft/Florence-2-base
+    comparison_revision: null     # pinned commit required before the comparison run
+    comparison_fallback_model: HuggingFaceTB/SmolVLM2-256M-Video-Instruct
+    comparison_fallback_revision: null
+    florence_task: "<MORE_DETAILED_CAPTION>"
+    allow_remote_code: false      # Florence only; true requires a pinned revision
     max_new_tokens: 64
     prompt: >-
       Describe the main object in this frame in one short sentence.
@@ -146,7 +155,12 @@ vision:
     device: auto                  # auto | cpu | cuda
     dtype: auto                   # auto | float32 | bfloat16
     dwell_threshold_s: null       # null -> reuse rules.loitering.dwell_seconds
-    events: [new_track, zone_entry, dwell_threshold, baseline]
+    events: [new_track, zone_entry, dwell_threshold, motion, baseline]
+    max_captions: 60              # real VLM calls; ambient (motion/baseline) <= 50%
+    expected_latency_s: 2.0       # measured on this machine; used for the upfront estimate
+    max_caption_minutes: 20       # warn when the upfront estimate exceeds this
+    cache_dir: data/cache         # persistent caption cache (gitignored)
+    vehicle_labels: [car, motorcycle, bus, truck]  # may receive make/type from a caption
 
   attributes:                     # Phase 3a
     min_saturation: 60            # HSV saturation (0-255) at/above which a pixel is chromatic

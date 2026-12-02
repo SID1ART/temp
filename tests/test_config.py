@@ -50,7 +50,7 @@ def test_repo_config_loads_with_expected_defaults(cfg):
 def test_repo_config_exposes_the_vision_block(cfg):
     vision = cfg.vision
     assert vision.tracking_fps == 10
-    assert vision.diff_threshold == 12
+    assert vision.diff_threshold == 3.0
     assert vision.diff_downscale == 0.25
     assert vision.baseline_every_s == 30
     assert vision.attributes.min_saturation == 60
@@ -62,6 +62,7 @@ def test_repo_config_exposes_the_vision_block(cfg):
         "new_track",
         "zone_entry",
         "dwell_threshold",
+        "motion",
         "baseline",
     ]
 

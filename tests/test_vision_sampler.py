@@ -133,6 +133,9 @@ def test_motion_flag_is_set_on_change_but_never_drops_a_frame(tmp_path, cfg):
     ]
     assert stats.frames_tracked == 10
     assert stats.frames_motion == 1
+    assert kept[0].diff_score == pytest.approx(0.0)
+    assert kept[5].diff_score > 200.0
+    assert kept[6].diff_score == pytest.approx(0.0)
 
 
 def test_baseline_clock_marks_frames_without_dropping_any(tmp_path, cfg):
